@@ -266,9 +266,6 @@ docs/           设计说明与截图
 
 ## 常见问题
 
-**双击 `start-electron.bat` 报 `EPERM: operation not permitted`**
-杀毒软件（如火绒、Defender）会在刚解压的 `electron.exe` 上短暂持有句柄，导致目录重命名被拒。安装脚本已内置重试与复制回退，更新到最新版本即可。
-
 **桌面自动化提示不可用**
 需要安装 .NET 8 运行时。其余能力（对话、文件、Shell、网页）不受影响。
 
