@@ -1,4 +1,7 @@
 node_modules/
+# A packed copy of node_modules kept next to the repo. 212 MB is over GitHub's
+# 100 MB per-file limit, so committing it would make every push fail.
+node_modules.rar
 release/
 electron/
 build/
