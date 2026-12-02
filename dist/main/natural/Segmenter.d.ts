@@ -9,5 +9,5 @@
  * Timing is not handled here: the caller decides how long to wait between
  * bursts, because that belongs to the delivery surface, not the text.
  */
-export declare function segmentNaturalReply(text: string): string[];
+export declare function segmentNaturalReply(text: string, mode?: 'proactive' | 'reply'): string[];
 //# sourceMappingURL=Segmenter.d.ts.map

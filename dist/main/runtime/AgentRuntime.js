@@ -157,6 +157,14 @@ class AgentRuntime {
      * 模式再变也不会自己更新。
      */
     isNaturalChat() { return this.config.naturalChat === true; }
+    /**
+     * 建这个实例时用的工作区根。
+     *
+     * 会话还没绑定项目时，工作区落在 workspace 目录；用户后来打开项目，路径会
+     * 指向项目根。两处不一样，说明这个实例还在用旧根——它的每个文件工具都会把
+     * 项目根当成「授权根之外」，报 Path is outside the authorized roots。
+     */
+    workspaceRoot() { return this.config.workspaceDir; }
     getSubAgents() { return this.subAgents; }
     hasBackgroundWork() { return this.subAgents?.hasActiveWork() || false; }
     contextSnapshot() { return this.loop.contextSnapshot(); }

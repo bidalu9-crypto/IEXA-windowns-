@@ -38,6 +38,8 @@ function normalizeAppearance(value) {
         fontScale: width(source.fontScale, 100, 100, 180),
         iconScale: width(source.iconScale, 100, 100, 160),
         theme: source.theme === 'light' ? 'light' : source.theme === 'auto' ? 'auto' : 'dark',
+        noticeEnabled: source.noticeEnabled !== false,
+        noticeTheme: source.noticeTheme === 'dark' || source.noticeTheme === 'light' ? source.noticeTheme : 'auto',
         motion: source.motion === 'system' || source.motion === 'reduced' ? source.motion : 'full',
         accent: ACCENTS.includes(String(source.accent))
             ? String(source.accent)

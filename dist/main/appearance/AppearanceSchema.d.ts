@@ -17,6 +17,8 @@ export interface AppearanceSettings {
     /** The stored choice, never the resolved colour: `auto` follows the operating
      *  system and is re-resolved by the renderer whenever Windows flips. */
     theme: 'light' | 'dark' | 'auto';
+    noticeEnabled: boolean;
+    noticeTheme: 'auto' | 'light' | 'dark';
     accent: 'amber' | 'violet' | 'blue' | 'green' | 'rose' | 'mono';
     /** Interface language. Mirrored server-side so a new renderer origin (a random
      *  port, a fresh profile) does not silently fall back to the system language. */

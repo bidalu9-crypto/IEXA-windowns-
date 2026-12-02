@@ -38,6 +38,7 @@ exports.clientFileChange = clientFileChange;
 exports.clientMessages = clientMessages;
 exports.getServerCredentials = getServerCredentials;
 exports.startServer = startServer;
+const IexaNoticeHost_1 = require("./IexaNoticeHost");
 const ProjectScopeStore_1 = require("./context/ProjectScopeStore");
 const PromptPreviewStore_1 = require("./observability/PromptPreviewStore");
 const RequestHeaders_1 = require("./providers/RequestHeaders");
@@ -573,6 +574,37 @@ function maskKey(key) {
     return key.substring(0, 8) + '...' + key.substring(key.length - 4);
 }
 const messageStore = new SessionManager_1.SessionManager(SESSIONS_DIR);
+// `updated` tracks metadata edits too. Cache only the last conversational
+// timestamp; the transcript itself can be many MB and must not live in this map.
+const conversationTimes = new Map();
+function transcriptStamp(id) {
+    if (!/^[A-Za-z0-9_-]+$/.test(id))
+        return '';
+    const file = path.join(SESSIONS_DIR, `${id}.json`);
+    const stat = fs.statSync(file, { throwIfNoEntry: false }) ?? fs.statSync(`${file}.bak`, { throwIfNoEntry: false });
+    return stat ? `${stat.size}:${stat.mtimeMs}` : '';
+}
+function lastChatTime(messages) {
+    for (let i = messages.length - 1; i >= 0; --i) {
+        const msg = messages[i];
+        if ((msg?.role === 'user' || msg?.role === 'assistant') && Number(msg.timestamp) > 0)
+            return Number(msg.timestamp);
+    }
+    return 0;
+}
+function conversationTime(id) {
+    const stamp = transcriptStamp(id);
+    if (!stamp) {
+        conversationTimes.delete(id);
+        return 0;
+    }
+    const cached = conversationTimes.get(id);
+    if (cached?.stamp === stamp)
+        return cached.time;
+    const time = lastChatTime(loadMessages(id));
+    conversationTimes.set(id, { stamp, time });
+    return time;
+}
 // ---- Session I/O ----
 function loadSessionStore() {
     try {
@@ -631,7 +663,13 @@ function readSessionNatural(sessionId) {
     return session.natural === true;
 }
 function normalizeSessionProject(session, fallbackRoot = getProjectRoot()) {
-    if (session.projectRoot === undefined) {
+    // 空串按「没绑过项目」处理，跟随后打开的项目走。
+    //
+    // 会话创建时会把当时的项目快照进 projectRoot，那时没开项目就存 ''。之后用户
+    // 在界面上打开项目只更新了全局 .iexa-project.json，没人回头改这些会话，于是
+    // 它们的工具根一直停在 workspace，读 D:\...\src 会被判成 Path is outside the
+    // authorized roots。用 === undefined 判断漏掉了空串这一种。
+    if (!session.projectRoot) {
         if (fallbackRoot) {
             session.projectRoot = fallbackRoot;
             session.projectName = path.basename(fallbackRoot);
@@ -641,7 +679,7 @@ function normalizeSessionProject(session, fallbackRoot = getProjectRoot()) {
             session.projectName = '无项目';
         }
     }
-    else if (session.projectRoot) {
+    else {
         try {
             const root = fs.realpathSync.native(session.projectRoot);
             if (fs.statSync(root).isDirectory()) {
@@ -653,8 +691,6 @@ function normalizeSessionProject(session, fallbackRoot = getProjectRoot()) {
             session.projectName ||= path.basename(session.projectRoot);
         }
     }
-    else
-        session.projectName = '无项目';
     if (session.pinned !== true) {
         session.pinned = false;
         delete session.pinnedAt;
@@ -1501,7 +1537,12 @@ function getOrCreateAgent(sessionId, expectedNatural) {
     if (agent) {
         // 缓存里的实例必须和这次请求的模式一致。不一致说明它是用过期数据建的，
         // 继续用就会拿标准聊天的 prompt 冒充小楠（或反过来）。直接丢弃重建。
-        if (agent.isNaturalChat() !== expectedNatural)
+        // 工作区根同理：会话建 agent 时还没绑定项目，用户之后打开了项目，实例里
+        // 钉的还是 workspace 目录，此后每条文件工具都报「授权根之外」。
+        const wantRoot = sessionProjectRoot(sessionId) || WORKSPACE_DIR;
+        const stale = agent.isNaturalChat() !== expectedNatural
+            || path.resolve(agent.workspaceRoot()) !== path.resolve(wantRoot);
+        if (stale)
             agentCache.delete(sessionId);
         else
             return agent;
@@ -2027,7 +2068,7 @@ function sendSSE(res, event, data) {
         catch { /* ignore */ }
     }
 }
-function broadcastSessionEvent(event, data, excludedClientId = '') {
+function broadcastSessionEvent(event, data, excludedClientId = '', localOnly = false) {
     for (const [client, clientId] of sessionEventClients) {
         if (excludedClientId && clientId === excludedClientId)
             continue;
@@ -2035,6 +2076,8 @@ function broadcastSessionEvent(event, data, excludedClientId = '') {
             sessionEventClients.delete(client);
             continue;
         }
+        if (localOnly && !isLoopbackRequest(client.req))
+            continue;
         try {
             sendSSE(client, event, data);
         }
@@ -2246,7 +2289,7 @@ async function generateNaturalMessage(sessionId) {
     // Re-read inside the write lock. The history snapshot taken before the stream
     // is up to a minute old by now; writing it back would erase whatever the chat
     // turn saved in the meantime.
-    await withSessionWrite(sessionId, async () => {
+    const saved = await withSessionWrite(sessionId, async () => {
         const latest = loadMessages(sessionId);
         // An unreadable file reads as empty. Appending to that would replace the
         // whole conversation with this one line, so the write is skipped instead.
@@ -2266,13 +2309,15 @@ async function generateNaturalMessage(sessionId) {
             session2.unread = (Number(session2.unread) || 0) + appended.length;
             saveSessionStore(store2);
         }
+        return true;
     });
+    if (!saved)
+        return false;
     // The renderer appends these straight into the open transcript; the reason
     // tells it not to treat the arrival as a metadata-only change. `unprompted`
     // says who started this: she spoke on her own, so the sidebar keeps the
     // breathing mark instead of the working ring while the lines are paced out.
-    broadcastSessionEvent('session_changed', { sessionId, reason: 'natural_segments', segments: bursts, unprompted: true });
-    scheduleNaturalToasts(bursts, sessionId);
+    deliverNaturalSegments(sessionId, bursts, true);
     return true;
 }
 /**
@@ -2303,35 +2348,6 @@ const naturalChat = new NaturalChat_1.NaturalChat(generateNaturalMessage, {
         }
     },
 });
-/**
- * Raise a Windows toast for one natural-chat line.
- *
- * Fire-and-forget: PowerShell has to start for each toast, and a locked-down
- * notification policy must never delay or fail the reply that triggered it. The
- * body travels as base64 so no quote or XML character in the message can break
- * the command.
- */
-/**
- * Register the toast identity.
- *
- * Windows shows a notification under whatever AppUserModelId produced it, and an
- * unregistered id silently falls back to "Windows PowerShell" - the app the
- * toast host happens to run under. Writing the class entry gives the toast its
- * own name without touching the Start menu.
- */
-function ensureToastIdentity() {
-    if (process.platform !== 'win32')
-        return;
-    try {
-        const { execFileSync } = require('child_process');
-        const base = 'HKCU\\Software\\Classes\\AppUserModelId\\iExA.Chat';
-        execFileSync('reg.exe', ['add', base, '/v', 'DisplayName', '/t', 'REG_SZ', '/d', 'iExA', '/f'], { windowsHide: true, stdio: 'ignore' });
-        execFileSync('reg.exe', ['add', base, '/v', 'ShowInSettings', '/t', 'REG_DWORD', '/d', '1', '/f'], { windowsHide: true, stdio: 'ignore' });
-    }
-    catch {
-        /* Without the key the toast still arrives, just under a generic name. */
-    }
-}
 /* ===== 开机自启 =====
  *
  * Windows 唯一的事实来源是 HKCU 的 Run 项，所以状态只从注册表读，不另存一份
@@ -2391,94 +2407,46 @@ function writeAutostartState(enabled) {
         failure = '注册表未写入成功';
     return failure ? { ...state, error: failure } : state;
 }
-function notifyWindows(body, sessionId = '') {
-    // Final gate. Every caller already strips, but this is the one place a toast
-    // is actually built, so a future call path cannot leak the marker to the
-    // desktop even if it forgets.
-    const text = stripNonDisplay(String(body || '')).trim();
-    if (!text || process.platform !== 'win32')
+// The persisted turn is authoritative; a missing local host must not suppress SSE.
+function publishIexaNotice(kind, body) {
+    const { noticeEnabled, noticeTheme } = loadAppearance();
+    if (!noticeEnabled)
         return;
-    // 圆形大头像：Windows 11 把 appLogoOverride 画在正文左侧、裁成圆形，
-    // 就是 QQ 通知里那种。hero 不行——hero 会变成正文下面的一张横幅大图。
-    const avatarPath = path.join(RENDERER_DIR, 'avatar.png');
-    const heroSrc = fs.existsSync(avatarPath) ? `file:///${avatarPath.replace(/\\/g, '/')}` : '';
-    const heroImage = heroSrc ? `<image placement="appLogoOverride" hint-crop="circle" src="${heroSrc}"/>` : '';
-    // 通知上直接回一句。
-    //
-    // input + action 这一对只有打包应用能拿回输入内容（UserInput），非打包应用
-    // 走 protocol activation 时 Windows 只把 arguments 拼到 URL 上，输入框里的
-    // 字不会跟着走。所以这里不做「点了就发出去」的假承诺：
-    //   - 输入框留着，视觉上和 QQ/Teams 一样；
-    //   - 点发送 → 打开聊天页并带上 ?reply=<sessionId>，页面把光标放进输入框。
-    // 用户打的字虽然没带过去，但至少一步就到能打字的地方。
-    const actions = sessionId
-        ? `<actions>`
-            + `<input id="tbReply" type="text" placeholderContent="说点什么"/>`
-            + `<action content="发送" arguments="reply&amp;s=${encodeURIComponent(sessionId)}" hint-inputId="tbReply" activationType="protocol"/>`
-            + `</actions>`
-        : '';
-    const xml = `<toast activationType="protocol" launch="http://127.0.0.1:19840/"><visual><binding template="ToastGeneric"><text>小楠</text><text>${text
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;').replace(/'/g, '&apos;')}</text>${heroImage}</binding></visual>${actions}</toast>`;
-    const script = [
-        "$ErrorActionPreference='Stop'",
-        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null",
-        "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null",
-        "$doc = New-Object Windows.Data.Xml.Dom.XmlDocument",
-        `$doc.LoadXml('${xml}')`,
-        '$toast = New-Object Windows.UI.Notifications.ToastNotification $doc',
-        "$id = 'iExA.Chat'",
-        '[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show($toast)',
-    ].join('; ');
+    let desktop = false;
+    let fallbackSent = false;
+    const onFailure = () => {
+        if (!desktop || fallbackSent)
+            return;
+        fallbackSent = true;
+        // The window may fail seconds later, after the user changed preferences.
+        const current = loadAppearance();
+        if (!current.noticeEnabled)
+            return;
+        broadcastSessionEvent('iexa_notice', { kind, body, noticeTheme: current.noticeTheme, desktop: false, localOnly: true }, '', true);
+    };
     try {
-        const { spawn } = require('child_process');
-        const fs = require('fs');
-        // stderr goes to a file. A silent WinRT failure is otherwise
-        // indistinguishable from "she said nothing", which is what made this take
-        // three passes to find.
-        let errFd = 'ignore';
-        try {
-            const logPath = path.join(WORKSPACE_DIR, '.tmp', 'toast.log');
-            fs.mkdirSync(path.dirname(logPath), { recursive: true });
-            errFd = fs.openSync(logPath, 'a');
-        }
-        catch { /* no log is survivable */ }
-        // No `detached`. On Windows that flag means DETACHED_PROCESS: a child with
-        // no console. ToastNotificationManager needs an interactive window station,
-        // so the toast fails without raising and never reaches the Action Center.
-        // That was the whole bug - the same script worked when spawned normally.
-        const child = spawn('powershell.exe', [
-            '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
-            '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64'),
-        ], { windowsHide: true, stdio: ['ignore', 'ignore', errFd] });
-        child.unref();
-        if (errFd !== 'ignore') {
-            try {
-                fs.closeSync(errFd);
-            }
-            catch { /* already closed */ }
-        }
+        desktop = (0, IexaNoticeHost_1.showIexaNotice)(kind, body, noticeTheme, onFailure);
     }
-    catch {
-        /* No notification host: the transcript is still the source of truth. */
+    catch (error) {
+        console.warn('[IexaNotice] local delivery failed:', error);
     }
+    broadcastSessionEvent('iexa_notice', { kind, body, noticeTheme, desktop });
 }
-/**
- * Schedule one toast per line at the same rhythm the transcript uses, so the
- * notification lands when that sentence appears rather than all at once.
- */
-function scheduleNaturalToasts(segments, sessionId = '') {
-    let delayMs = 0;
-    for (const line of segments) {
-        // A line that is nothing but the gateway receipt would toast as an empty
-        // bubble of text; drop it rather than announce nothing.
-        const body = stripNonDisplay(String(line || '')).trim();
-        if (!body)
-            continue;
-        const at = delayMs;
-        setTimeout(() => notifyWindows(body, sessionId), at).unref?.();
-        delayMs += 3000 + Math.random() * 4000;
-    }
+function deliverNaturalSegments(sessionId, lines, unprompted = false) {
+    const segments = lines.map(line => stripNonDisplay(line).trim()).filter(Boolean);
+    if (!segments.length)
+        return;
+    // Cumulative offsets from batch dispatch, shared by transcript bubbles and notices.
+    let elapsed = 0;
+    const offsetsMs = segments.map((_, index) => {
+        if (index)
+            elapsed += 3000 + Math.round(Math.random() * 4000);
+        return elapsed;
+    });
+    broadcastSessionEvent('session_changed', { sessionId, reason: 'natural_segments', segments, offsetsMs, unprompted });
+    segments.forEach((body, index) => {
+        setTimeout(() => publishIexaNotice('natural', body), offsetsMs[index]).unref?.();
+    });
 }
 /**
  * Sessions whose assistant is composing an unprompted line right now.
@@ -2505,7 +2473,7 @@ async function emitNaturalSegments(sessionId, fullText) {
         // was read back, the model. Cleaning here keeps storage, toasts and context
         // all free of it while leaving the upstream rule itself untouched: the
         // gateway already fired, this only edits the copy we keep.
-        const segments = (0, Segmenter_1.segmentNaturalReply)(stripNonDisplay(fullText));
+        const segments = (0, Segmenter_1.segmentNaturalReply)(stripNonDisplay(fullText), 'reply');
         // Even a single burst is broadcast: the renderer suppressed its streamed
         // text for this turn, so nothing is on screen until this arrives.
         if (segments.length === 0)
@@ -2524,11 +2492,11 @@ async function emitNaturalSegments(sessionId, fullText) {
             : { role: 'assistant', content, timestamp: startedAt + index * 1000 }));
         // Under the write lock, and from the file as it stands now: the turn that
         // produced this text may have been followed by another write.
-        await withSessionWrite(sessionId, async () => {
+        const saved = await withSessionWrite(sessionId, async () => {
             const current = loadMessages(sessionId);
             const tail = current[current.length - 1];
-            if (!tail || tail.role !== 'assistant')
-                return;
+            if (!tail || tail.role !== 'assistant' || tail.timestamp !== last.timestamp || tail.content !== last.content)
+                return false;
             const body = current.slice(0, -1);
             await saveMessages(sessionId, [...body, ...expanded]);
             const store = loadSessionStore();
@@ -2541,9 +2509,11 @@ async function emitNaturalSegments(sessionId, fullText) {
                 session.unread = (Number(session.unread) || 0) + expanded.length;
                 saveSessionStore(store);
             }
+            return true;
         });
-        broadcastSessionEvent('session_changed', { sessionId, reason: 'natural_segments', segments });
-        scheduleNaturalToasts(segments, sessionId);
+        if (!saved)
+            return;
+        deliverNaturalSegments(sessionId, segments);
     }
     catch (error) {
         console.error('[NaturalChat] segmenting failed:', error.message);
@@ -3047,7 +3017,22 @@ function createServer(auth) {
         if (await (0, RuntimeRoutes_1.handleRuntimeRoute)(req, res, url, {
             agents: agentCache, permissionBroker, permissionPayload, questionBroker, questionPayload,
             getPermissionMode, normalizePermissionMode,
-            setPermissionMode: (mode) => { const settings = loadSettings(); settings.permissionMode = mode; saveSettings(settings); },
+            // 除了存设置，还要推给已经建好的 agent。
+            //
+            // AgentRuntime 在构造时把 permissionMode 存成自己的字段，工具用的是这份
+            // 快照。只写设置文件的话，界面上「完全放行」已经选中，正在跑的 agent 还在
+            // 用旧档位——弹审批、或者干脆拒绝路径越界，用户看到的却是自己明明给过权限。
+            setPermissionMode: (mode) => {
+                const settings = loadSettings();
+                settings.permissionMode = mode;
+                saveSettings(settings);
+                for (const agent of agentCache.values()) {
+                    try {
+                        agent.setPermissionMode(mode);
+                    }
+                    catch { /* 单个 agent 已失效不影响其他 */ }
+                }
+            },
             loadJobs, readTraces: (sessionId, limit) => new TraceStore_1.TraceStore(TRACES_DIR).read(sessionId, limit),
             clearJobs,
             jobsRetention: {
@@ -3298,7 +3283,8 @@ function createServer(auth) {
                 // Sort newest first
                 store.sessions.sort((a, b) => b.updated - a.updated);
                 (0, HttpServer_1.jsonReply)(res, 200, {
-                    sessions: store.sessions.map((session) => (naturalSpeakingNow.has(session.id) ? { ...session, speaking: true } : session)),
+                    sessions: store.sessions.map(session => ({ ...session, lastMessageAt: conversationTime(session.id),
+                        ...(naturalSpeakingNow.has(session.id) ? { speaking: true } : {}) })),
                     activeSessionId: store.activeSessionId,
                 });
                 return;
@@ -3741,8 +3727,38 @@ function createServer(auth) {
                 const sessionId = url.pathname.split('/').slice(-2, -1)[0] || '';
                 try {
                     const body = JSON.parse(await (0, HttpServer_1.readBody)(req));
-                    const messageIndex = Number(body.messageIndex);
+                    let messageIndex = Number(body.messageIndex);
                     const messages = loadMessages(sessionId);
+                    if (body.target) {
+                        // A live bubble's DOM index and timestamp can drift before persistence.
+                        // Never truncate on an unverified index or an ambiguous text match.
+                        const target = body.target;
+                        const matches = (m) => m?.role === 'user' && m.content === target.content;
+                        const exact = (m) => matches(m) && m.timestamp === target.timestamp;
+                        if (!exact(messages[messageIndex])) {
+                            const byTime = messages.findIndex(exact);
+                            if (byTime >= 0)
+                                messageIndex = byTime;
+                            else if (target.persisted || !matches(messages[messageIndex])) {
+                                let candidate = -1;
+                                if (!target.persisted)
+                                    for (let i = 0; i < messages.length; i++) {
+                                        if (!matches(messages[i]))
+                                            continue;
+                                        if (candidate >= 0) {
+                                            candidate = -1;
+                                            break;
+                                        }
+                                        candidate = i;
+                                    }
+                                if (candidate < 0) {
+                                    (0, HttpServer_1.jsonReply)(res, 409, { error: '无法确认原消息，请刷新会话后重试。' });
+                                    return;
+                                }
+                                messageIndex = candidate;
+                            }
+                        }
+                    }
                     if (!Number.isInteger(messageIndex) || messageIndex < 0 || messageIndex >= messages.length) {
                         (0, HttpServer_1.jsonReply)(res, 400, { error: '无效的消息位置' });
                         return;
@@ -3766,7 +3782,9 @@ function createServer(auth) {
                         saveSessionStore(store);
                     }
                     broadcastSessionEvent('session_changed', { sessionId, reason: 'reset', session });
-                    (0, HttpServer_1.jsonReply)(res, 200, { ok: true, messages: retained.length });
+                    const source = messages[messageIndex];
+                    (0, HttpServer_1.jsonReply)(res, 200, { ok: true, messages: retained.length,
+                        ...(body.returnSelected === true ? { selected: { content: source.content, attachments: source.attachments } } : {}) });
                 }
                 catch {
                     (0, HttpServer_1.jsonReply)(res, 400, { error: '无效的重置请求' });
@@ -4670,6 +4688,9 @@ ${recentMemories}
                             void emitNaturalSegments(sessionId, assistantFullText);
                             naturalChat.noteReplyFinished(sessionId);
                         }
+                        else if (sr === 'endTurn') {
+                            publishIexaNotice('agent', '本轮任务已处理完成');
+                        }
                         titleJob = maybeAiTitle().finally(() => {
                             try {
                                 res.end();
@@ -4720,7 +4741,7 @@ ${recentMemories}
                     // 当成台词念出来（11-23 01:47：连续六条把武汉那段复述了一遍，一次工具
                     // 都没调）。记和说是两个动作，得分开说。
                     const turnMessage = naturalTurn
-                        ? `${message}\n\n（我别又两行就完：一句答他、一句「爸爸」。这次要说够六条——先接住他这句，再说我自己的反应，再说我想让他怎么弄，最后说一句哄他的话。六条起，说多也行。他要是讲到重要的事情，现在的或者以前，自己身上发生的事情，或者主动让我记，先调 memory_write 存下来，存完再说话；要记的内容交给工具，嘴上只说我自己的话。）`
+                        ? `${message}\n\n（这次要说够六条——先接住他这句，再说我自己的反应，再说我想让他怎么弄，最后说一句哄他的话。六条起，说多也行。六条都是完整的话，称呼自然地夹在话里头带出来，我照平时怎么叫就怎么叫。他要是讲到重要的事情，现在的或者以前，自己身上发生的事情，或者主动让我记，先调 memory_write 存下来，存完再说话；要记的内容交给工具，嘴上只说我自己的话。）`
                         : message;
                     await agent.run({ message: turnMessage, tools: toolsForTurn, callbacks: cb, attachments: agentAttachments }, { continueTurn });
                     await terminalWork;
@@ -5481,7 +5502,6 @@ function startServer(port = PORT, autoOpen = true, host = '127.0.0.1', options =
         const repairedTurns = (0, InterruptedTurns_1.markInterruptedTurns)(WORKSPACE_DIR, messageStore);
         // Repairs conversations written while the prompt was being stored twice.
         (0, DuplicatePrompts_1.removeDuplicatePrompts)(WORKSPACE_DIR, messageStore);
-        ensureToastIdentity();
         if (repairedTurns > 0)
             console.log(`[iExA] Marked ${repairedTurns} unfinished turn(s) as interrupted`);
         const auth = new LocalApiAuth_1.LocalApiAuth(options.trustLoopback === true);
