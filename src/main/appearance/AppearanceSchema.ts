@@ -19,6 +19,8 @@ export interface AppearanceSettings {
   /** The stored choice, never the resolved colour: `auto` follows the operating
    *  system and is re-resolved by the renderer whenever Windows flips. */
   theme: 'light' | 'dark' | 'auto';
+  noticeEnabled: boolean;
+  noticeTheme: 'auto' | 'light' | 'dark';
   accent: 'amber' | 'violet' | 'blue' | 'green' | 'rose' | 'mono';
   /** Interface language. Mirrored server-side so a new renderer origin (a random
    *  port, a fresh profile) does not silently fall back to the system language. */
@@ -67,6 +69,8 @@ export function normalizeAppearance(value: unknown): AppearanceSettings {
     fontScale: width(source.fontScale, 100, 100, 180),
     iconScale: width(source.iconScale, 100, 100, 160),
     theme: source.theme === 'light' ? 'light' : source.theme === 'auto' ? 'auto' : 'dark',
+    noticeEnabled: source.noticeEnabled !== false,
+    noticeTheme: source.noticeTheme === 'dark' || source.noticeTheme === 'light' ? source.noticeTheme : 'auto',
     motion: source.motion === 'system' || source.motion === 'reduced' ? source.motion : 'full',
     accent: ACCENTS.includes(String(source.accent) as typeof ACCENTS[number])
       ? String(source.accent) as AppearanceSettings['accent']

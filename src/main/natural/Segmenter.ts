@@ -38,7 +38,37 @@ const SENTENCE_END = /[^。！？!?…\n]+[。！？!?…]*/g;
 /** Clause separators used when a single sentence is still too long. */
 const CLAUSE_END = /[^，,；;：:]+[，,；;：:]?/g;
 
-export function segmentNaturalReply(text: string): string[] {
+// A comma is an optional send, not a fixed bubble size. Prefer a complete
+// reaction or a clear change of thought. Leave enumerations and paired clauses alone.
+function replyBeats(sentence: string): string[] {
+  if (!/[，,]/.test(sentence) || /[“”「」『』（）()《》"]/.test(sentence)) return [sentence];
+  const beats: string[] = [];
+  let start = 0, clauseStart = 0;
+  for (const comma of sentence.matchAll(/[，,]/g)) {
+    const at = comma.index!;
+    // Check the adjacent clause, not the whole bubble: a conditional at the
+    // beginning must not suppress unrelated pauses later in the same sentence.
+    const clause = sentence.slice(clauseStart, at).trim();
+    clauseStart = at + 1;
+    const next = sentence.slice(clauseStart).trimStart();
+    const left = sentence.slice(start, at).trim();
+    if (!clause || !next || /\d$/.test(clause) && /^\d/.test(next)
+        || /^(如果|要是|只要|因为|虽然|哪怕|即使|不管|无论|既然|等到|除非|不是因为)/.test(clause)
+        || /^(就会|才会|所以|但是|而是|而且|也就|的话)/.test(next)) continue;
+    const reaction = /[呀啦嘛呢哇诶]$/.test(clause) || /^(真的|好啊|没事|别急|等一下|我在听)$/.test(clause);
+    // A pair of tiny noun-like fragments is often a list rather than two sends.
+    if (!reaction && clause.length <= 3 && /^[^，,。！？!?]{1,3}[，,]/.test(next)) continue;
+    if (left.length < 2) continue;
+    // Sample at every eligible pause, even in the middle and at the tail.
+    // Longer accumulated phrases are more likely to yield; no fixed cadence.
+    const chance = reaction ? 0.83 : left.length >= 18 ? 0.82 : left.length >= 8 ? 0.63 : 0.46;
+    if (Math.random() < chance) { beats.push(left); start = at + 1; }
+  }
+  beats.push(sentence.slice(start).trim());
+  return beats;
+}
+
+export function segmentNaturalReply(text: string, mode: 'proactive' | 'reply' = 'proactive'): string[] {
   const raw = String(text || '').trim();
   if (!raw) return [];
 
@@ -48,7 +78,8 @@ export function segmentNaturalReply(text: string): string[] {
     if (!value) continue;
     for (const match of value.match(SENTENCE_END) || [value]) {
       const sentence = match.trim();
-      if (sentence) sentences.push(sentence);
+      if (sentence && mode === 'reply') sentences.push(...replyBeats(sentence));
+      else if (sentence) sentences.push(sentence);
     }
   }
   if (sentences.length === 0) return [];
