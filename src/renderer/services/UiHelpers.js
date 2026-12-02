@@ -198,6 +198,7 @@ function addMessage(role, content, attachments, opts) {
   msg.appendChild(contentDiv);
 
   if (role === 'user' && !queued) {
+    msg._userSource = { content: String(content || ''), attachments: attachments || [], persisted: Number.isInteger(opts?.messageIndex) && Number(opts?.timestamp) > 0 }; 
     const actions = document.createElement('div');
     actions.className = 'user-message-actions';
     const timeText = formatMessageTimestamp(timestamp);
@@ -683,6 +684,11 @@ async function resetConversationToMessage(messageEl) {
  * this truncates the session to the selected prompt and replays it, so the user
  * can branch a conversation from any earlier question.
  */
+function messageResetTarget(el) {
+  return { messageIndex: Number(el.dataset.messageIndex), retainSelected: false,
+    target: { timestamp: Number(el.dataset.timestamp), content: el._userSource.content, persisted: el._userSource.persisted } };
+}
+
 async function resendUserMessage(messageEl, button) {
   if (!messageEl || !currentSessionId) return;
   if (isProcessing) {
@@ -690,15 +696,8 @@ async function resendUserMessage(messageEl, button) {
     return;
   }
 
-  const content = String(messageEl.querySelector('.message-content')?.innerText || '').trim();
+  if (!messageEl._userSource || button?.disabled) return;
   const sessionId = currentSessionId;
-  const messageIndex = await resolvePersistedUserIndex(sessionId, messageEl, content);
-  if (!Number.isInteger(messageIndex) || messageIndex < 0) {
-    addError(IexaI18n.t('msg.noMessagePosition'));
-    return;
-  }
-  if (currentSessionId !== sessionId) return;
-
   if (button) {
     button.disabled = true;
     button.classList.add('is-retrying');
@@ -712,23 +711,17 @@ async function resendUserMessage(messageEl, button) {
   if (isProcessing) await stopProcessing();
 
   try {
-    const sessionResponse = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}`);
-    const sessionData = await sessionResponse.json().catch(() => ({}));
-    if (!sessionResponse.ok) throw new Error(sessionData.error || IexaI18n.t('msg.loadSessionFailed'));
-    const source = Array.isArray(sessionData.messages) ? sessionData.messages[messageIndex] : null;
-    if (!source || source.role !== 'user') throw new Error(IexaI18n.t('msg.noPromptForMessage'));
-
+    const resetResponse = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/reset`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...messageResetTarget(messageEl), returnSelected: true }),
+    });
+    const resetData = await resetResponse.json();
+    if (!resetResponse.ok) throw new Error(resetData.error || IexaI18n.t('msg.resetBeforeResendFailed'));
+    if (currentSessionId !== sessionId || visibleSessionId !== sessionId) return;
+    const source = resetData.selected;
     const prompt = String(source.content || '');
     const attachments = cloneAttachments(source.attachments || []);
     const displayText = prompt || (attachments.length ? IexaI18n.t('msg.attachmentsInline', { names: attachments.map((item) => item.name).join(IexaI18n.t('common.listSeparator')) }) : '');
-
-    const resetResponse = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/reset`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messageIndex, retainSelected: false }),
-    });
-    const resetData = await resetResponse.json().catch(() => ({}));
-    if (!resetResponse.ok) throw new Error(resetData.error || IexaI18n.t('msg.resetBeforeResendFailed'));
 
     // Truncate in place rather than reloadSessionView(): the heavy reload mounts
     // the "正在加载对话…" placeholder and can strand it when a concurrent

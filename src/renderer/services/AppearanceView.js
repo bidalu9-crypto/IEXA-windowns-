@@ -169,7 +169,7 @@
   }
 
   function downloadSkin() {
-    const patch = window.IexaSkins.exportPatch();
+    const patch = { ...window.IexaSkins.exportPatch(), ...currentNoticeAppearance() };
     const blob = new Blob([JSON.stringify(patch, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
@@ -185,8 +185,16 @@
     if (!file) return;
     try {
       const text = await file.text();
-      const error = window.IexaSkins.importPatch(JSON.parse(text));
-      if (error) await window.IexaDialogs?.alert?.(error);
+      const patch = JSON.parse(text);
+      const error = window.IexaSkins.importPatch(patch);
+      if (error) {
+        await window.IexaDialogs?.alert?.(error);
+        return;
+      }
+      // Older skin files have no notice preferences: preserve the user's choices.
+      if ('noticeEnabled' in patch || 'noticeTheme' in patch) {
+        applyNoticeAppearance({ ...currentNoticeAppearance(), ...patch });
+      }
     } catch {
       await window.IexaDialogs?.alert?.(IexaI18n.t('skin.badFile'));
     }

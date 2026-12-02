@@ -26,6 +26,7 @@
 <script src="services/SkinEngine.js"></script>
 <script src="services/InitialAppearance.js"></script>
 <script src="services/LabelGlow.js"></script>
+<link rel="stylesheet" href="components/NoticeCard.css">
 <link rel="stylesheet" href="components/AppDialogs.css">
 <link rel="stylesheet" href="components/QuestionCard.css">
 <link rel="stylesheet" href="components/ScheduledTasks.css">
@@ -82,6 +83,7 @@
 <symbol id="ui-chat" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M128,24A104,104,0,0,0,36.18,176.88L24.83,210.93a16,16,0,0,0,20.24,20.24l34.05-11.35A104,104,0,1,0,128,24ZM84,140a12,12,0,1,1,12-12A12,12,0,0,1,84,140Zm44,0a12,12,0,1,1,12-12A12,12,0,0,1,128,140Zm44,0a12,12,0,1,1,12-12A12,12,0,0,1,172,140Z"/></symbol>
     <symbol id="ui-palette" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M200.77,53.89A103.27,103.27,0,0,0,128,24h-1.07A104,104,0,0,0,24,128c0,43,26.58,79.06,69.36,94.17A32,32,0,0,0,136,192a16,16,0,0,1,16-16h46.21a31.81,31.81,0,0,0,31.2-24.88,104.43,104.43,0,0,0,2.59-24A103.28,103.28,0,0,0,200.77,53.89ZM84,168a12,12,0,1,1,12-12A12,12,0,0,1,84,168Zm0-56a12,12,0,1,1,12-12A12,12,0,0,1,84,112Zm44-24a12,12,0,1,1,12-12A12,12,0,0,1,128,88Zm44,24a12,12,0,1,1,12-12A12,12,0,0,1,172,112Z"/></symbol>
     <symbol id="ui-puzzle" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M165.78,224H208a16,16,0,0,0,16-16V170.35A8,8,0,0,0,212.94,163a23.37,23.37,0,0,1-8.94,1.77c-13.23,0-24-11.1-24-24.73s10.77-24.73,24-24.73a23.37,23.37,0,0,1,8.94,1.77A8,8,0,0,0,224,109.65V72a16,16,0,0,0-16-16H171.78a35.36,35.36,0,0,0,.22-4,36,36,0,0,0-72,0,35.36,35.36,0,0,0,.22,4H64A16,16,0,0,0,48,72v32.22a35.36,35.36,0,0,0-4-.22,36,36,0,0,0,0,72,35.36,35.36,0,0,0,4-.22V208a16,16,0,0,0,16,16h42.22"/></symbol>
+    <symbol id="ui-config-key" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M16 2a6 6 0 0 0-5.65 8.02L2 18.37V22h4v-2h2v-2h2l4.34-4.34A6 6 0 1 0 16 2Zm1.5 2.7a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6Z"/></symbol>
     <symbol id="ui-settings" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M237.94,107.21a8,8,0,0,0-3.89-5.4l-29.83-17-.12-33.62a8,8,0,0,0-2.83-6.08,111.91,111.91,0,0,0-36.72-20.67,8,8,0,0,0-6.46.59L128,41.85,97.88,25a8,8,0,0,0-6.47-.6A111.92,111.92,0,0,0,54.73,45.15a8,8,0,0,0-2.83,6.07l-.15,33.65-29.83,17a8,8,0,0,0-3.89,5.4,106.47,106.47,0,0,0,0,41.56,8,8,0,0,0,3.89,5.4l29.83,17,.12,33.63a8,8,0,0,0,2.83,6.08,111.91,111.91,0,0,0,36.72,20.67,8,8,0,0,0,6.46-.59L128,214.15,158.12,231a7.91,7.91,0,0,0,3.9,1,8.09,8.09,0,0,0,2.57-.42,112.1,112.1,0,0,0,36.68-20.73,8,8,0,0,0,2.83-6.07l.15-33.65,29.83-17a8,8,0,0,0,3.89-5.4A106.47,106.47,0,0,0,237.94,107.21ZM128,168a40,40,0,1,1,40-40A40,40,0,0,1,128,168Z"/></symbol>
     <symbol id="ui-robot" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M200,48H136V16a8,8,0,0,0-16,0V48H56A32,32,0,0,0,24,80V192a32,32,0,0,0,32,32H200a32,32,0,0,0,32-32V80A32,32,0,0,0,200,48ZM172,96a12,12,0,1,1-12,12A12,12,0,0,1,172,96ZM96,184H80a16,16,0,0,1,0-32H96ZM84,120a12,12,0,1,1,12-12A12,12,0,0,1,84,120Zm60,64H112V152h32Zm32,0H160V152h16a16,16,0,0,1,0,32Z"/></symbol>
     <symbol id="ui-brain" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M212,76V72a44,44,0,0,0-74.86-31.31,3.93,3.93,0,0,0-1.14,2.8v88.72a4,4,0,0,0,6.2,3.33A47.67,47.67,0,0,1,167.68,128a8.18,8.18,0,0,1,8.31,7.58,8,8,0,0,1-8,8.42,32,32,0,0,0-32,32v33.88a4,4,0,0,0,1.49,3.12,47.92,47.92,0,0,0,74.21-17.16,4,4,0,0,0-4.49-5.56A68.06,68.06,0,0,1,192,192h-7.73a8.18,8.18,0,0,1-8.25-7.47,8,8,0,0,1,8-8.53h8a51.6,51.6,0,0,0,24-5.88v0A52,52,0,0,0,212,76Zm-12,36h-4a36,36,0,0,1-36-36V72a8,8,0,0,1,16,0v4a20,20,0,0,0,20,20h4a8,8,0,0,1,0,16ZM88,28A44.05,44.05,0,0,0,44,72v4a52,52,0,0,0-4,94.12h0A51.6,51.6,0,0,0,64,176h7.73A8.18,8.18,0,0,1,80,183.47,8,8,0,0,1,72,192H64a67.48,67.48,0,0,1-15.21-1.73,4,4,0,0,0-4.5,5.55A47.93,47.93,0,0,0,118.51,213a4,4,0,0,0,1.49-3.12V176a32,32,0,0,0-32-32,8,8,0,0,1-8-8.42A8.18,8.18,0,0,1,88.32,128a47.67,47.67,0,0,1,25.48,7.54,4,4,0,0,0,6.2-3.33V43.49a4,4,0,0,0-1.14-2.81A43.85,43.85,0,0,0,88,28Zm8,48a36,36,0,0,1-36,36H56a8,8,0,0,1,0-16h4A20,20,0,0,0,80,76V72a8,8,0,0,1,16,0Z"/></symbol>
@@ -172,38 +174,13 @@
         <span class="sidebar-autostart-track" aria-hidden="true"><span class="sidebar-autostart-thumb"></span></span>
       </label>
     </div>
-    <!-- One scroller from the new-chat button down to the last session. When nav
-         and the list scrolled separately, expanding 「更多」 ate the session area
-         instead of simply moving everything into the same scroll. -->
+    <!-- Navigation and sessions share one sidebar scroller. -->
     <div class="sidebar-scroll" id="sidebarScroll">
     <button type="button" class="shell-new-thread" id="shellNewThread" title="新聊天" data-i18n-title="tip.newTaskShortcut"><span class="shell-new-thread-icon"><svg class="ui-icon" aria-hidden="true"><use href="#ui-new-session"/></svg></span><span data-i18n="nav.newTask">新聊天</span></button>
     <nav class="sidebar-nav" aria-label="工作区导航" data-i18n-aria="tip.workspaceNav">
       <div class="sidebar-primary"><button class="nav-btn active" data-view="chat"><svg class="ui-icon" aria-hidden="true"><use href="#ui-chat"/></svg><span data-i18n="nav.chat">对话</span></button>
-<button class="nav-btn" data-view="settings"><svg class="ui-icon" aria-hidden="true"><use href="#ui-settings"/></svg><span data-i18n="nav.settings">配置</span></button></div>
-      <details class="sidebar-more" id="sidebarMore">
-        <summary><svg class="ui-icon" aria-hidden="true"><use href="#ui-settings"/></svg><span data-i18n="nav.more">更多</span></summary>
-        <div class="sidebar-secondary"><button type="button" class="nav-btn" data-view="bots"><svg class="ui-icon" aria-hidden="true"><use href="#ui-bot-team"/></svg><span>Bot 团队</span></button>
-<button class="nav-btn" data-view="skills"><svg class="ui-icon" aria-hidden="true"><use href="#ui-puzzle"/></svg><span data-i18n="nav.skills">技能</span></button>
-<button class="nav-btn nav-btn-scheduled" data-view="scheduled"><svg class="ui-icon" aria-hidden="true"><use href="#ui-clock"/></svg><span data-i18n="nav.scheduled">定时任务</span><b class="nav-task-badge" id="navScheduledBadge" hidden>0</b></button>
-<button class="nav-btn" data-view="appearance"><svg class="ui-icon" aria-hidden="true"><use href="#ui-palette"/></svg><span data-i18n="nav.appearance">外观</span></button>
-<button class="nav-btn" data-view="doc"><svg class="ui-icon" aria-hidden="true"><use href="#ui-file"/></svg><span data-i18n="nav.doc">文档</span></button>
-  <button class="nav-btn" data-view="pet"><svg class="ui-icon" aria-hidden="true"><use href="#ui-pet"/></svg><span data-i18n="nav.pet">桌面宠物</span></button>
-<button class="nav-btn" data-view="soul"><svg class="ui-icon" aria-hidden="true"><use href="#ui-brain"/></svg><span data-i18n="nav.soul">灵魂</span></button>
-<button class="nav-btn nav-btn-token-usage" data-view="token-calculator">
-        <svg class="ui-icon nav-token-usage-icon" aria-hidden="true"><use href="#ui-insights"/></svg>
-        <span data-i18n="nav.tokenUsage">上下文洞察</span>
-      </button>
-<button class="nav-btn" data-view="mcp"><svg class="ui-icon" aria-hidden="true"><use href="#ui-mcp"/></svg><span>MCP</span></button>
-<button class="nav-btn" data-view="plugins"><svg class="ui-icon" aria-hidden="true"><use href="#ui-box"/></svg><span data-i18n="nav.plugins">拓展</span></button>
-<button class="nav-btn" data-view="sync">
-        <svg class="nav-device-icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path fill="currentColor" stroke="none" d="M232,64V176a24,24,0,0,1-24,24H48a24,24,0,0,1-24-24V64A24,24,0,0,1,48,40H208A24,24,0,0,1,232,64ZM160,216H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16Z"/></svg>
-        <span data-i18n="nav.sync">设备与桥接</span>
-      </button>
-<button class="nav-btn" data-view="about">
-        <svg class="nav-about-icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path fill="currentColor" stroke="none" d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm-4,48a12,12,0,1,1-12,12A12,12,0,0,1,124,72Zm12,112a16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40a8,8,0,0,1,0,16Z"/></svg>
-        <span data-i18n="nav.about">关于</span>
-      </button></div>
-      </details>
+<button class="nav-btn" data-view="settings"><svg class="ui-icon" aria-hidden="true"><use href="#ui-config-key"/></svg><span data-i18n="nav.settings">配置</span></button></div>
+      <button type="button" id="settingsHomeBtn" class="nav-btn" data-view="settings-home"><svg class="ui-icon" aria-hidden="true"><use href="#ui-settings"/></svg><span data-i18n="hub.title">设置</span></button>
     </nav>
     <div class="sidebar-sessions">
       <div class="sessions-header">
@@ -624,6 +601,52 @@
       </div>
     </div>
 
+    <section class="view" id="view-settings-home" aria-labelledby="settingsHomeTitle">
+      <div class="settings-home-content">
+        <h1 id="settingsHomeTitle" data-i18n="hub.title">设置</h1>
+        <section class="settings-home-group">
+          <h2 data-i18n="hub.personal">个性化</h2>
+          <div class="settings-home-grid">
+            <button class="nav-btn" data-view="appearance"><svg class="ui-icon" aria-hidden="true"><use href="#ui-palette"/></svg><span data-i18n="nav.appearance">外观</span></button>
+            <button class="nav-btn" data-view="soul"><svg class="ui-icon" aria-hidden="true"><use href="#ui-brain"/></svg><span data-i18n="nav.soul">灵魂</span></button>
+            <button class="nav-btn" data-view="pet"><svg class="ui-icon" aria-hidden="true"><use href="#ui-pet"/></svg><span data-i18n="nav.pet">桌面宠物</span></button>
+          </div>
+        </section>
+        <section class="settings-home-group">
+          <h2 data-i18n="hub.tools">助手与工具</h2>
+          <div class="settings-home-grid">
+            <button type="button" class="nav-btn" data-view="bots"><svg class="ui-icon" aria-hidden="true"><use href="#ui-bot-team"/></svg><span data-i18n="hub.bots">Bot 团队</span></button>
+            <button class="nav-btn" data-view="skills"><svg class="ui-icon" aria-hidden="true"><use href="#ui-puzzle"/></svg><span data-i18n="nav.skills">技能</span></button>
+            <button class="nav-btn nav-btn-scheduled" data-view="scheduled"><svg class="ui-icon" aria-hidden="true"><use href="#ui-clock"/></svg><span data-i18n="nav.scheduled">定时任务</span><b class="nav-task-badge" id="navScheduledBadge" hidden>0</b></button>
+            <button class="nav-btn nav-btn-token-usage" data-view="token-calculator">
+        <svg class="ui-icon nav-token-usage-icon" aria-hidden="true"><use href="#ui-insights"/></svg>
+        <span data-i18n="nav.tokenUsage">上下文洞察</span>
+      </button>
+          </div>
+        </section>
+        <section class="settings-home-group">
+          <h2 data-i18n="hub.connections">扩展与连接</h2>
+          <div class="settings-home-grid">
+            <button class="nav-btn" data-view="plugins"><svg class="ui-icon" aria-hidden="true"><use href="#ui-box"/></svg><span data-i18n="nav.plugins">拓展</span></button>
+            <button class="nav-btn" data-view="mcp"><svg class="ui-icon" aria-hidden="true"><use href="#ui-mcp"/></svg><span>MCP</span></button>
+            <button class="nav-btn" data-view="sync">
+        <svg class="nav-device-icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path fill="currentColor" stroke="none" d="M232,64V176a24,24,0,0,1-24,24H48a24,24,0,0,1-24-24V64A24,24,0,0,1,48,40H208A24,24,0,0,1,232,64ZM160,216H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16Z"/></svg>
+        <span data-i18n="nav.sync">设备与桥接</span>
+      </button>
+          </div>
+        </section>
+        <section class="settings-home-group">
+          <h2 data-i18n="hub.support">文档与信息</h2>
+          <div class="settings-home-grid">
+            <button class="nav-btn" data-view="doc"><svg class="ui-icon" aria-hidden="true"><use href="#ui-file"/></svg><span data-i18n="nav.doc">文档</span></button>
+            <button class="nav-btn" data-view="about">
+        <svg class="nav-about-icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path fill="currentColor" stroke="none" d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm-4,48a12,12,0,1,1-12,12A12,12,0,0,1,124,72Zm12,112a16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40a8,8,0,0,1,0,16Z"/></svg>
+        <span data-i18n="nav.about">关于</span>
+      </button>
+          </div>
+        </section>
+      </div>
+    </section>
     <div class="view" id="view-mcp">
       <div class="settings-container mcp-settings-container">
         <div class="settings-header"><h2>MCP Servers</h2></div>
@@ -1330,6 +1353,28 @@ version: 1.0.0
               </div>
             </section>
 
+            <section class="appearance-card" aria-labelledby="appearanceNoticeTitle">
+              <div class="appearance-card-head">
+                <h3 id="appearanceNoticeTitle" data-i18n="notice.settings">通知</h3>
+              </div>
+              <label class="appearance-switch" for="noticeEnabledToggle">
+                <span class="appearance-switch-title" id="noticeEnabledLabel" data-i18n="notice.enabled">显示通知卡片</span>
+                <span class="appearance-switch-control">
+                  <input id="noticeEnabledToggle" type="checkbox" role="switch" checked aria-labelledby="noticeEnabledLabel" aria-controls="noticeThemeSeg">
+                  <span aria-hidden="true"></span>
+                </span>
+              </label>
+              <div class="appearance-row">
+                <span class="appearance-row-label" id="noticeThemeLabel" data-i18n="notice.theme">通知配色</span>
+                <div class="appearance-seg" id="noticeThemeSeg" role="group" aria-labelledby="noticeThemeLabel" aria-describedby="noticeThemeHelp">
+                  <button type="button" data-notice-theme-set="auto" aria-pressed="true" data-i18n="ui.298">自动</button>
+                  <button type="button" data-notice-theme-set="light" aria-pressed="false" data-i18n="ui.236">浅色</button>
+                  <button type="button" data-notice-theme-set="dark" aria-pressed="false" data-i18n="ui.237">深色</button>
+                </div>
+              </div>
+              <p class="appearance-help" id="noticeThemeHelp" data-i18n="notice.themeHelp">通知配色不改变主界面主题。</p>
+            </section>
+
             <section class="appearance-card" aria-labelledby="appearanceMotionTitle">
               <div class="appearance-card-head">
                 <h3 id="appearanceMotionTitle" data-i18n="ui.243">动效</h3>
@@ -1621,6 +1666,7 @@ version: 1.0.0
 <script src="services/AppDialogs.js"></script>
 <script src="services/ComposerInput.js"></script>
 <script src="services/PromptSettings.js"></script>
+<script src="components/NoticeCard.js"></script>
 <script src="services/SessionList.js"></script>
 <script src="services/HtmlPreview.js"></script>
 <script src="services/ImageGallery.js"></script>

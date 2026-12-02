@@ -15,7 +15,8 @@
       if (button === active) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
     });
-    if (active?.closest('.sidebar-more')) $('sidebarMore').open = true;
+    // Keep the parent visually selected without making it a second active route.
+    $('settingsHomeBtn')?.classList.toggle('is-parent', !!active?.closest('#view-settings-home'));
     if ($('shellFocusBtn')) $('shellFocusBtn').setAttribute('aria-pressed', String(document.body.classList.contains('chat-focus-mode')));
   }
   function isNaturalMode() {

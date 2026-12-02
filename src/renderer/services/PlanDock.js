@@ -19,6 +19,7 @@
   const DISMISS_KEY = 'iexa.dock.plan.dismissed';
   const ALL_DONE_LINGER_MS = 2600;
 
+  const livePlans = new Map();
   let sessionId = '';
   let todos = [];
   let dismissedSignature = '';
@@ -220,6 +221,10 @@
       return;
     }
 
+    if (nextSessionId && typeof visibleSessionId !== 'undefined' && nextSessionId !== visibleSessionId) {
+      livePlans.set(nextSessionId, items);
+      return;
+    }
     if (nextSessionId !== sessionId) {
       sessionId = nextSessionId || '';
       dismissedSignature = '';
@@ -249,7 +254,8 @@
    * panel goes away instead of sitting there pretending to run.
    */
   function finish(ownerSessionId) {
-    if (ownerSessionId && sessionId && ownerSessionId !== sessionId) return;
+    livePlans.delete(ownerSessionId || sessionId);
+    if (ownerSessionId && ownerSessionId !== sessionId) return;
     clearAutoHide();
     if (!todos.length) return;
     dismissedSignature = signature();
@@ -283,5 +289,13 @@
     if (window.IexaComposerDock) window.IexaComposerDock.refresh();
   }
 
-  window.IexaPlanDock = { setTodos, extractTodos, reset, finish, getTodos: () => todos };
+  function selectSession(id) {
+    if (id === sessionId) return;
+    if (sessionId && todos.length) livePlans.set(sessionId, todos);
+    reset();
+    const saved = livePlans.get(id);
+    livePlans.delete(id);
+    if (saved) setTodos(id, saved);
+  }
+  window.IexaPlanDock = { setTodos, extractTodos, reset, selectSession, finish, getTodos: () => todos };
 })();

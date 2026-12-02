@@ -160,7 +160,7 @@ function sessionVersion(session) {
   // read, so including it made every 1.5s poll look like a change and repaint
   // the sidebar. Message count plus the visible fields already move whenever
   // anything the list actually shows changes.
-  return `${Number(session?.messageCount) || 0}:${session?.title || ''}:${session?.archived === true}:${session?.pinned === true}:${Number(session?.pinnedAt) || 0}:${session?.locked === true}:${session?.projectRoot || ''}:${session?.categoryId || ''}`;
+  return `${Number(session?.lastMessageAt) || 0}:${Number(session?.messageCount) || 0}:${session?.title || ''}:${session?.archived === true}:${session?.pinned === true}:${Number(session?.pinnedAt) || 0}:${session?.locked === true}:${session?.projectRoot || ''}:${session?.categoryId || ''}`;
 }
 
 function rememberSessionVersions(sessions) {
@@ -388,6 +388,14 @@ function startConversationSync() {
   if (conversationEventSource) return;
   conversationEventSource = new EventSource(`${API_BASE}/api/session-events?clientId=${encodeURIComponent(conversationClientId)}&stream=delta`);
   conversationEventSource.addEventListener('subagent_changed', event => { try { subAgentView?.event(JSON.parse(event.data)); } catch { /* Ignore malformed transport. */ } });
+  // Desktop delivery can succeed for one notice and fail for the next.
+  // Keep listening locally too, and decide only after reading this payload.
+  conversationEventSource.addEventListener('iexa_notice', event => {
+    let notice;
+    try { notice = JSON.parse(event.data); } catch { return; }
+    const card = window.IexaNoticeCard;
+    if (card?.usePageNotices(notice)) card.show(notice);
+  });
   // A timed run happens without a renderer stream, so the server announces the
   // change and the panel refreshes itself instead of waiting for a reopen.
   conversationEventSource.addEventListener('scheduled_task_changed', () => {
@@ -409,7 +417,7 @@ function startConversationSync() {
     // them, so the transcript must not be rebuilt while they arrive.
     if (payload.reason === 'natural_segments' && Array.isArray(payload.segments)) {
       if (payload.sessionId === currentSessionId) {
-        void appendNaturalBursts(payload.segments, payload.unprompted === true);
+        void appendNaturalBursts(payload.segments, payload.unprompted === true, payload.offsetsMs);
         // The lines are on screen, so tell the server they have been read.
         void window.IexaNaturalChat?.markRead?.(payload.sessionId);
       }
@@ -525,6 +533,12 @@ function renderSessionList() {
     if (!b.root) return -1;
     return String(a.name).localeCompare(String(b.name), 'zh-CN');
   });
+  const activityTime = s => {
+    const rt = sessionRuntimes.get(s.id);
+    // While the transcript is being saved, a metadata poll can still carry the previous turn.
+    return Math.max(Number(s.lastMessageAt) || 0, rt?.isProcessing ? Number(rt.localSendAt) || 0 : 0)
+      || Number(s.created) || Number(s.updated) || 0;
+  };
   const renderItem = (s) => {
     const active = s.id === currentSessionId ? ' active' : '';
     const pinned = s.pinned === true ? ' pinned' : '';
@@ -538,24 +552,23 @@ function renderSessionList() {
     const selfPacing = runtime?.naturalPacing === true && runtime?.naturalUnprompted === true;
     const speaking = naturalSpeakingSessions.has(s.id) || s.speaking === true || selfPacing;
     const running = !speaking && (runtime?.isProcessing === true || runtime?.naturalPacing === true);
-    const timeStr = formatTime(s.created || s.updated);
+    const timeStr = formatTime(activityTime(s));
     return `
       <div class="session-item${active}${pinned}${running ? ' is-running' : ''}${speaking ? ' is-natural-speaking' : ''}" data-id="${escapeHtml(s.id)}">
         <div class="session-item-info" data-ui-action="switchSession" data-ui-arg="${escapeHtml(s.id)}">
           <span class="session-item-title" data-sid="${escapeHtml(s.id)}" title="${escapeHtml(s.title)}" aria-label="${escapeHtml(s.title)}">${escapeHtml(s.title)}</span>
           <span class="session-item-time">${speaking ? '<i class="session-speaking-bars" title="' + IexaI18n.t('session.speaking') + '"><b></b><b></b><b></b></i>' : running ? '<i class="session-running-dot" title="' + IexaI18n.t('session.running') + '"></i>' : ''}${timeStr}</span>
         </div>
+        ${pinned ? `<span class="session-pin-badge" role="img" aria-label="${IexaI18n.t('session.pinned')}" title="${IexaI18n.t('session.pinned')}" data-ui-action="switchSession" data-ui-arg="${escapeHtml(s.id)}">${uiIcon('pin')}</span>` : ''}
         <button type="button" class="session-item-more" data-ui-action="openSessionMenu" data-session-menu="${escapeHtml(s.id)}" data-ui-arg="${escapeHtml(s.id)}" title="${IexaI18n.t('session.more')}" aria-label="${IexaI18n.t('session.more')}" aria-haspopup="menu" aria-expanded="false">${uiIcon('more')}</button>
       </div>`;
   };
   const collapsedProjects = readCollapsedProjects();
   sessionsList.innerHTML = orderedGroups.map(group => {
     const sorted = [...group.sessions].sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true)
-      || (Number(b.pinnedAt) || 0) - (Number(a.pinnedAt) || 0)
-      // Ordered by when the conversation was STARTED. Sorting on `updated` made
-      // the list reshuffle whenever a session was merely opened, which is what
-      // looked like the order changing on its own.
-      || (Number(b.created) || Number(b.updated) || 0) - (Number(a.created) || Number(a.updated) || 0));
+      || (a.pinned === true && b.pinned === true ? (Number(b.pinnedAt) || 0) - (Number(a.pinnedAt) || 0) : 0)
+      || activityTime(b) - activityTime(a)
+      || String(a.id).localeCompare(String(b.id)));
     // A folded group that holds the open conversation unfolds itself: hiding the
     // row you are currently in reads as a bug, not as a tidy sidebar. The stored
     // preference stays untouched, so it folds again once you move elsewhere.
@@ -717,7 +730,7 @@ async function toggleSessionPin(sessionId) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || IexaI18n.t('session.pinFailed'));
     const index = sessionsCache.findIndex(item => item.id === sessionId);
-    if (index >= 0) sessionsCache[index] = data.session;
+    if (index >= 0) sessionsCache[index] = { ...sessionsCache[index], ...data.session, pinnedAt: data.session.pinnedAt };
     renderSessionList();
     return true;
   } catch (error) { await window.IexaDialogs.alert(error.message || String(error)); return false; }
@@ -736,7 +749,7 @@ async function toggleSessionLock(sessionId) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || IexaI18n.t('session.lockFailed'));
     const index = sessionsCache.findIndex(item => item.id === sessionId);
-    if (index >= 0) sessionsCache[index] = data.session;
+    if (index >= 0) sessionsCache[index] = { ...sessionsCache[index], ...data.session, pinnedAt: data.session.pinnedAt };
     renderSessionList();
     return true;
   } catch (error) { await window.IexaDialogs.alert(error.message || String(error)); return false; }
@@ -750,7 +763,7 @@ async function setSessionArchived(sessionId, archived) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || IexaI18n.t('session.archiveFailed'));
     const index = sessionsCache.findIndex(session => session.id === sessionId);
-    if (index >= 0) sessionsCache[index] = data.session;
+    if (index >= 0) sessionsCache[index] = { ...sessionsCache[index], ...data.session, pinnedAt: data.session.pinnedAt };
     renderSessionList();
     return true;
   } catch (error) { await window.IexaDialogs.alert(error.message || String(error)); return false; }
@@ -1172,7 +1185,7 @@ async function switchSession(id, updateList = true) {
   currentSessionId = id;
   visibleSessionId = id;
   window.IexaTrajectory?.switchSession?.();
-  window.IexaPlanDock?.reset();
+  window.IexaPlanDock?.selectSession(id);
   window.IexaQueueDock?.reset();
   window.IexaTrajectory?.reset();
   window.syncPausedBanner?.();
@@ -1467,20 +1480,15 @@ function clearChat() {
   suppressQueueDrain = false;
 }
 
-/**
- * 切模式前调用：清空可见区，并让下一次 switchSession 一定重新加载。
- *
- * 标准聊天和小楠的消息不能同屏：之前切过去时旧的 DOM 还挂着，新会话
- * 因为「id 没变 + historyReady」直接 return，页面上就留着一整屏另一种模式
- * 的内容。这里把可见会话置空、把缓存标成未就绪，强制走完整的挂载与取历史。
- */
+/** Park the live nodes, not a copy of the history. A tool can still update
+ * its original block while the natural session is being looked up. */
 function detachVisible() {
-  clearChat();
-  showWelcome();
-  window.syncPausedBanner?.();
+  if (!visibleSessionId || visibleSessionId !== currentSessionId) return;
+  snapshotActiveSessionRuntime(true);
+  chatMessages = runtimeForSession(currentSessionId).fragment;
   visibleSessionId = '';
-  const runtime = sessionRuntimes.get(currentSessionId);
-  if (runtime) runtime.historyReady = false;
+  window.IexaPlanDock?.selectSession('');
+  window.syncPausedBanner?.();
 }
 window.IexaSessionView = { detachVisible, clearChat, showWelcome, isNaturalSpeakingNow };
 

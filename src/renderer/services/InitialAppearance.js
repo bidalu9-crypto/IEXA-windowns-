@@ -3,6 +3,14 @@
   try {
     if (window.iexaDesktop?.initialWindowState?.custom) document.documentElement.dataset.windowChrome = 'custom';
     var saved = window.iexaDesktop && window.iexaDesktop.initialAppearance;
+    var noticeEnabled = saved?.noticeEnabled;
+    var noticeTheme = saved?.noticeTheme;
+    try {
+      if (noticeEnabled === undefined) noticeEnabled = localStorage.getItem('iexa-notice-enabled') !== 'false';
+      if (noticeTheme === undefined) noticeTheme = localStorage.getItem('iexa-notice-theme');
+    } catch (_) { /* Storage is optional; preload and defaults still apply. */ }
+    document.documentElement.dataset.noticeEnabled = String(noticeEnabled !== false);
+    document.documentElement.dataset.noticeTheme = ['light', 'dark'].includes(noticeTheme) ? noticeTheme : 'auto';
     window.IexaUiScale?.apply({fontScale:saved?.fontScale ?? localStorage.getItem('iexa-font-scale') ?? 100,iconScale:saved?.iconScale ?? localStorage.getItem('iexa-icon-scale') ?? 100},false);
     var theme = saved && saved.theme || localStorage.getItem('iexa-theme') || 'light';
     var accent = saved && saved.accent || localStorage.getItem('iexa-accent') || 'rose';

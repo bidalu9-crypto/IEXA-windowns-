@@ -26,6 +26,7 @@
   // The standard conversation the user was reading when they jumped to natural
   // chat. Coming back restores it; without this, returning always landed on the
   // newest conversation, which read as "it forgot where I was".
+  let modeGeneration = 0;
   let lastStandardSessionId = '';
 
   function currentChatMode() {
@@ -130,6 +131,7 @@
   }
 
   async function applyMode(next, options = {}) {
+    const generation = ++modeGeneration;
     const mode = next === 'natural' ? 'natural' : 'standard';
     // Capture the outgoing side before chatMode flips: leaving standard chat is
     // the only moment the session to restore is known.
@@ -156,9 +158,9 @@
         const id = await ensureNaturalSession();
         // Opening the conversation clears its badge: whatever was counted while
         // the user was elsewhere is now on screen.
-        if (id) {
+        if (id && generation === modeGeneration) {
           await markRead(id);
-          // detachVisible 已经把可见会话置空，这里无条件走一次完整加载。
+          if (generation !== modeGeneration) return;
           await switchSession(id, false);
         }
       } else {

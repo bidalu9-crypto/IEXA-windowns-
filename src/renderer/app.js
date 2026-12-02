@@ -297,17 +297,20 @@ const INVISIBLE_ONLY = /^[\s\u200b\u200c\u200d\u2060\ufeff]*$/;
  *
  * The pauses are the point: four bubbles appearing in the same millisecond read
  * as one long paragraph with lines through it, which is exactly what natural
- * chat is trying to avoid. Each burst waits a randomised 1-3s, and the whole
- * queue is cancelled if the conversation changes underneath it.
+ * chat is trying to avoid. Use the same batch-relative deadlines as its notices;
+ * a late timer or queued batch must not shift every subsequent bubble.
  */
-async function appendNaturalBursts(segments, unprompted) {
+async function appendNaturalBursts(segments, unprompted, offsetsMs, batchStart = performance.now()) {
   // A burst can be empty on screen while being non-empty as a string: zero-width
   // joiners and stray whitespace pass `trim()`. Those painted as a bubble with an
   // avatar, a control row and a timestamp but no text, so they are dropped here
   // as well as in the segmenter.
-  const list = (Array.isArray(segments) ? segments : [])
-    .map((value) => String(value || '').trim())
-    .filter((value) => value && !INVISIBLE_ONLY.test(value));
+  if (!Array.isArray(segments)) return;
+  const scheduled = Array.isArray(offsetsMs) && offsetsMs.length === segments.length && offsetsMs[0] === 0
+    && offsetsMs.every((ms, i) => Number.isSafeInteger(ms) && (i === 0 || ms >= offsetsMs[i - 1]));
+  // Pair before filtering: an invisible segment still owns its slot in the plan.
+  const list = segments.map((value, i) => ({ text: String(value || '').trim(), offset: scheduled ? offsetsMs[i] : i * 5000 }))
+    .filter(({ text }) => text && !INVISIBLE_ONLY.test(text));
   if (!list.length) return;
   const sessionAtStart = currentSessionId;
   // This turn never streams its text into a bubble, so the placeholder the turn
@@ -348,7 +351,7 @@ async function appendNaturalBursts(segments, unprompted) {
   // 服务端那一层挡不住这个，必须在投递这一侧串行化。
   if (opening.naturalPacing === true) {
     if (!Array.isArray(opening.naturalQueue)) opening.naturalQueue = [];
-    opening.naturalQueue.push({ segments: list, unprompted: unprompted === true });
+    opening.naturalQueue.push({ segments, offsetsMs, batchStart, unprompted: unprompted === true });
     return;
   }
   // 用户中途开口时，runChatTurn 会把这个值 +1。节奏循环每画一条前都比一次，
@@ -373,16 +376,14 @@ async function appendNaturalBursts(segments, unprompted) {
       const runtime = rt();
       // 用户插话了：剩下的不再画，连等待也一起取消。
       if (Number(runtime.naturalPacingEpoch) !== pacingEpoch) return;
-      if (index > 0) {
-        const wait = 3000 + Math.round(Math.random() * 4000);
-        await new Promise((resolve) => setTimeout(resolve, wait));
-      }
+      const wait = batchStart + list[index].offset - performance.now();
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       // 等待期间也可能被打断，画之前再比一次。
       if (Number(rt().naturalPacingEpoch) !== pacingEpoch) return;
       if (currentSessionId !== sessionAtStart) {
         // Still pacing while hidden: her reply finishes on its own schedule, it
         // just has nowhere to paint. Remember it instead of dropping it.
-        rt().naturalUndrawn.push(list[index]);
+        rt().naturalUndrawn.push(list[index].text);
         continue;
       }
       // Back on screen: flush whatever came due while hidden, then this line.
@@ -396,7 +397,7 @@ async function appendNaturalBursts(segments, unprompted) {
         shown.naturalUndrawn = [];
       }
       if (!dividerPlaced) { dividerPlaced = true; appendChatTimeDivider(Date.now()); }
-      addMessage('assistant', list[index]);
+      addMessage('assistant', list[index].text);
       shown.mountedMessageCount = (Number(shown.mountedMessageCount) || 0) + 1;
       scrollToBottom();
     }
@@ -410,7 +411,7 @@ async function appendNaturalBursts(segments, unprompted) {
     if (typeof renderSessionList === 'function') renderSessionList();
     // 排队中的下一轮：接着吐，不并排。
     const queued = Array.isArray(done.naturalQueue) ? done.naturalQueue.shift() : null;
-    if (queued) void appendNaturalBursts(queued.segments, queued.unprompted);
+    if (queued) void appendNaturalBursts(queued.segments, queued.unprompted, queued.offsetsMs, queued.batchStart);
   }
 }
 
@@ -2040,36 +2041,14 @@ async function startEditingMessage(messageEl) {
     return;
   }
   const sessionId = currentSessionId;
-  const content = String(messageEl.querySelector('.message-content')?.innerText || '').trim();
-  const messageIndex = await resolvePersistedUserIndex(sessionId, messageEl, content);
-  if (!Number.isInteger(messageIndex) || messageIndex < 0) {
-    addError('没有找到这条消息在会话中的位置。');
-    return;
-  }
-  if (currentSessionId !== sessionId) return;
-
-  // Restore the attachments with their saved copies: the chat route accepts a
-  // savedPath, so nothing is re-uploaded and the original bytes are reused.
-  let restored = [];
-  try {
-    const response = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}`);
-    const data = await response.json().catch(() => ({}));
-    const source = response.ok && Array.isArray(data.messages) ? data.messages[messageIndex] : null;
-    restored = (source && source.attachments ? source.attachments : []).map((item) => ({
-      id: 'att_edit_' + Math.random().toString(36).slice(2, 8),
-      name: item.name,
-      mime: item.mime,
-      kind: item.kind,
-      size: item.size,
-      savedPath: item.savedPath,
-      dataUrl: item.previewUrl || undefined,
-    }));
-  } catch {
-    // The text alone is still worth restoring.
-  }
-  if (currentSessionId !== sessionId) return;
-
-  pendingEdit = { sessionId, messageIndex, messageEl };
+  const source = messageEl._userSource;
+  if (!source) return;
+  const content = source.content;
+  const restored = source.attachments.map(item => ({ ...item,
+    id: 'att_edit_' + Math.random().toString(36).slice(2, 8),
+    dataUrl: item.dataUrl || item.previewUrl || undefined,
+  }));
+  pendingEdit = { sessionId, messageEl };
   chatInput.value = content;
   chatInput.dispatchEvent(new Event('input', { bubbles: true }));
   pendingAttachments = restored;
@@ -2093,7 +2072,7 @@ async function applyPendingEdit() {
     const response = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(edit.sessionId)}/reset`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messageIndex: edit.messageIndex, retainSelected: false }),
+      body: JSON.stringify(messageResetTarget(edit.messageEl)),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || '编辑前重置会话失败');
@@ -2101,6 +2080,7 @@ async function applyPendingEdit() {
     addError(error.message || '编辑前重置会话失败');
     return false;
   }
+  if (currentSessionId !== edit.sessionId || pendingEdit !== edit) return false;
   truncateTranscriptFrom(edit.messageEl, false);
   resetTurnBookkeeping();
   pendingEdit = null;
@@ -2220,8 +2200,9 @@ async function runChatTurn(message, displayText, attachments, opts) {
   // Measured from the send, so attachment uploads count toward the turn timer.
   const turnStartedAt = Date.now();
   const turnController = new AbortController();
-  setProcessing(true);
   const turnRuntime = runtimeForSession(sessionId);
+  if (turnRuntime) turnRuntime.localSendAt = opts.continueTurn ? 0 : turnStartedAt;
+  setProcessing(true);
   if (turnRuntime) { turnRuntime.interruptedTurn = null; turnRuntime.pausedTurn = null; turnRuntime.turnController = turnController; }
   // 用户开口了：上一轮还在按 3-7 秒节奏吐的独白立刻收手。
   // 不这么做，旧的继续画、新的插进来，两条流交错成一团。
@@ -3023,8 +3004,40 @@ let appearanceSaveTimer = null;
 /** True while the server value is being hydrated; stops a load from re-saving. */
 let appearanceHydrating = false;
 
+function currentNoticeAppearance() {
+  const { noticeEnabled, noticeTheme } = document.documentElement.dataset;
+  return { noticeEnabled: noticeEnabled !== 'false', noticeTheme: THEME_PREFERENCES.includes(noticeTheme) ? noticeTheme : 'auto' };
+}
+
+function applyNoticeAppearance(value) {
+  const enabled = value.noticeEnabled !== false;
+  const theme = THEME_PREFERENCES.includes(value.noticeTheme) ? value.noticeTheme : 'auto';
+  const root = document.documentElement;
+  root.dataset.noticeEnabled = String(enabled);
+  root.dataset.noticeTheme = theme;
+  try {
+    localStorage.setItem('iexa-notice-enabled', String(enabled));
+    localStorage.setItem('iexa-notice-theme', theme);
+  } catch { /* The current window still uses the new preference. */ }
+  syncNoticeControls();
+}
+
+function syncNoticeControls() {
+  const { noticeEnabled, noticeTheme } = currentNoticeAppearance();
+  window.IexaNoticeCard?.setPreferences?.({ noticeEnabled, noticeTheme });
+  const toggle = document.getElementById('noticeEnabledToggle');
+  if (toggle) toggle.checked = noticeEnabled;
+  document.querySelectorAll('#noticeThemeSeg [data-notice-theme-set]').forEach(button => {
+    const selected = button.dataset.noticeThemeSet === noticeTheme;
+    button.disabled = !noticeEnabled;
+    button.classList.toggle('active', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
+}
+
 function currentAppearance() {
   return {
+    ...currentNoticeAppearance(),
     ...(window.IexaUiScale?.current() || {fontScale:100,iconScale:100}),
     ...(window.IexaSkins?.snapshot() || {}),
     theme: getThemePreference(),
@@ -3078,6 +3091,7 @@ async function loadAppearanceSettings() {
     // The skin paints over theme and accent; load it before the first sync so
     // the page never shows the default palette for a frame.
     window.IexaSkins?.load({ skinPreset: value.skinPreset, customSkin: value.customSkin });
+    applyNoticeAppearance(value);
     applyConsecutiveToolFoldSetting(value.collapseConsecutiveTools === true);
     if (window.IexaPanelWidths) {
       // The panel module owns these properties once it has run. Writing them on
@@ -3284,6 +3298,18 @@ function initTheme() {
   document.querySelectorAll('#motionSeg [data-motion-set]').forEach((button) => {
     button.addEventListener('click', () => setMotionMode(button.dataset.motionSet));
   });
+  syncNoticeControls();
+  document.getElementById('noticeEnabledToggle')?.addEventListener('change', event => {
+    applyNoticeAppearance({ ...currentNoticeAppearance(), noticeEnabled: event.target.checked });
+    scheduleAppearanceSave();
+  });
+  document.querySelectorAll('#noticeThemeSeg [data-notice-theme-set]').forEach(button => {
+    button.addEventListener('click', () => {
+      if (button.disabled) return;
+      applyNoticeAppearance({ ...currentNoticeAppearance(), noticeTheme: button.dataset.noticeThemeSet });
+      scheduleAppearanceSave();
+    });
+  });
   const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   if (motionQuery?.addEventListener) motionQuery.addEventListener('change', syncMotionHint);
   else motionQuery?.addListener?.(syncMotionHint);
@@ -3310,6 +3336,7 @@ function initTheme() {
     window.IexaSkins?.restoreDefault();
     appearanceHydrating = false;
     setUiScale({fontScale:100,iconScale:100});
+    applyNoticeAppearance({ noticeEnabled: true, noticeTheme: 'auto' });
     setMotionMode('system');
     setAccent('violet');
     window.IexaAppearanceView?.sync?.();

@@ -64,16 +64,10 @@ function queueStreamUpdate(event, data, turnToken) {
   if (pending.events.length >= 128) flushStreamUpdates(sessionId);
 }
 
-/** Desktop notification only while the window is not visible. */
+// Successful turns are announced once by the server (iexa_notice). Keep
+// approval, pause and cancellation as separate stream-local reminders.
 function notifyIfHidden(title, body) {
-  try {
-    if (document.visibilityState === 'visible') return;
-    if (typeof Notification === 'undefined') return;
-    if (Notification.permission === 'default') { Notification.requestPermission().catch(() => {}); return; }
-    if (Notification.permission !== 'granted') return;
-    const notification = new Notification(title, { body, silent: false });
-    notification.onclick = () => { try { window.focus(); } catch { /* window may be gone */ } notification.close(); };
-  } catch { /* notifications are optional */ }
+  window.IexaNoticeCard?.remindIfHidden(title, body);
 }
 
 function handleSSEEvent(raw, turnToken) {
@@ -189,7 +183,7 @@ function handleSSEEvent(raw, turnToken) {
         break;
       case 'done':
         handleDone(data.stopReason, turnToken, data.generationMs, data.generationRateVersion, data.firstTokenMs);
-        notifyIfHidden(IexaI18n.t('notify.doneTitle'), data.stopReason === 'cancelled' ? IexaI18n.t('notify.cancelledBody') : IexaI18n.t('notify.doneBody'));
+        if (data.stopReason === 'cancelled') notifyIfHidden('iExA', IexaI18n.t('notify.cancelledBody'));
         break;
       case 'paused':
         handlePaused(turnToken);
