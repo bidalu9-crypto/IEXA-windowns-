@@ -1,11 +1,4 @@
-// The sidebar used to be two independent scrollers: the nav had max-height 46%
-// and the session list kept the rest. Expanding 「更多」 therefore ate the list's
-// space instead of simply extending the column, which is worst exactly where the
-// window is short (not maximised).
-//
-// The contract now: one scroller from the new-chat button down to the last
-// session; the expanded 「更多」 list keeps a scroll window of its own, and the
-// wheel only feeds it while the pointer is inside it.
+// One sidebar scroller; settings destinations live in a separate main view.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
@@ -155,73 +148,25 @@ test('real browser: sidebar scrolls as one block, 更多 keeps its own window', 
 
   const listBefore = (await evaluate(box('.sessions-list'))).client;
 
-  await evaluate("document.querySelector('#sidebarMore summary').click(); true");
-  await wait("document.getElementById('sidebarMore').open === true");
-  await new Promise((resolve) => setTimeout(resolve, 250));
-
-  const listAfter = (await evaluate(box('.sessions-list'))).client;
-  assert.equal(listAfter, listBefore, 'expanding 更多 must not squeeze the session list');
-
-  const panel = await evaluate(box('#sidebarMore > .sidebar-secondary'));
-  assert.equal(panel.overflowY, 'auto', 'the expanded 更多 list scrolls on its own');
-  assert.ok(panel.height > panel.client + 8, 'eleven destinations exceed the panel window');
-
-  // A flex column squeezes shrinkable children the moment it overflows; the
-  // new-chat button used to collapse to its text height here.
-  const newThread = await evaluate("Math.round(document.getElementById('shellNewThread').getBoundingClientRect().height)");
-  assert.ok(newThread >= 34, `the new-chat button collapsed to ${newThread}px`);
-
-  // Two bars a few pixels apart are a coin toss for the pointer, so the nested
-  // one is inset and the main one is wide enough to actually hit.
+  await evaluate("document.getElementById('settingsHomeBtn').click()");
+  await wait("document.getElementById('view-settings-home').classList.contains('active')");
+  assert.equal((await evaluate(box('.sessions-list'))).client, listBefore);
+  assert.equal(await evaluate("document.querySelectorAll('.sidebar-nav details').length"), 0);
+  assert.ok(await evaluate("document.getElementById('shellNewThread').offsetHeight >= 34"));
   const bars = await evaluate(`(() => {
-    const barWidth = (el) => el.offsetWidth - el.clientWidth;
-    const outer = document.getElementById('sidebarScroll');
-    const nested = document.querySelector('#sidebarMore > .sidebar-secondary');
-    const row = document.querySelector('.session-item');
-    const o = outer.getBoundingClientRect(), p = nested.getBoundingClientRect();
-    return {
-      outerLeft: Math.round(o.right - barWidth(outer)),
-      outerWidth: barWidth(outer),
-      panelRight: Math.round(p.right),
-      rowGap: Math.round(o.right - barWidth(outer) - row.getBoundingClientRect().right),
-    };
+    const outer = document.getElementById('sidebarScroll'), row = document.querySelector('.session-item');
+    const width = outer.offsetWidth - outer.clientWidth;
+    return {width, gap: outer.getBoundingClientRect().right - width - row.getBoundingClientRect().right};
   })()`);
-  assert.ok(bars.outerWidth >= 9, `the sidebar bar is ${bars.outerWidth}px, too thin to grab`);
-  assert.ok(bars.outerLeft - bars.panelRight >= 12,
-    `the 更多 bar sits ${bars.outerLeft - bars.panelRight}px from the sidebar bar`);
-  assert.ok(bars.rowGap >= 5, `rows run ${bars.rowGap}px from the scrollbar`);
-
-  // The nested bar hangs off the summary's chevron, so the submenu reads as a
-  // column under that arrow instead of a second, unrelated scrollbar.
-  const alignment = await evaluate(`(() => {
-    const summary = document.querySelector('#sidebarMore summary');
-    const s = summary.getBoundingClientRect();
-    const right = s.right - parseFloat(getComputedStyle(summary).paddingRight);
-    const left = right - parseFloat(getComputedStyle(summary, '::after').width);
-    const panel = document.querySelector('#sidebarMore > .sidebar-secondary');
-    const p = panel.getBoundingClientRect();
-    const barWidth = panel.offsetWidth - panel.clientWidth - 1;
-    return { chevron: (left + right) / 2, bar: p.right - barWidth / 2 };
-  })()`);
-  assert.ok(Math.abs(alignment.chevron - alignment.bar) <= 2,
-    `the 更多 bar centre is at ${alignment.bar}px, the chevron at ${alignment.chevron}px`);
-
-  // Wheel inside the panel: the panel moves, the sidebar does not.
-  const sidebarBefore = (await evaluate(box('#sidebarScroll'))).top;
-  const panelPoint = await centerOf('#sidebarMore > .sidebar-secondary');
-  await wheel(panelPoint, 180);
-  await wait("document.querySelector('#sidebarMore > .sidebar-secondary').scrollTop > 0");
-  assert.equal((await evaluate(box('#sidebarScroll'))).top, sidebarBefore,
-    'the wheel over 更多 must not drag the whole sidebar');
-
-  // Wheel outside it: the sidebar moves, the panel stays where it was.
-  // The pointer has to sit on something that is genuinely outside the expanded
-  // list — the primary nav buttons above it, not the nav's geometric centre,
-  // which lands inside the panel once the panel is open.
-  const panelTop = (await evaluate(box('#sidebarMore > .sidebar-secondary'))).top;
-  const navPoint = await centerOf('.sidebar-primary');
-  await wheel(navPoint, 240);
+  assert.ok(bars.width >= 9 && bars.gap >= 5);
+  const routes = await evaluate("Array.from(document.querySelectorAll('#view-settings-home .nav-btn'), b => b.dataset.view)");
+  assert.equal(routes.length, 12);
+  for (const route of routes) {
+    await evaluate(`document.querySelector('#view-settings-home [data-view="${route}"]').click()`);
+    await wait(`document.querySelector('.view.active').id === 'view-${route}'`);
+    await evaluate("document.getElementById('settingsHomeBtn').click()");
+    await wait("document.querySelector('.view.active').id === 'view-settings-home'");
+  }
+  await wheel(await centerOf('.sidebar-primary'), 240);
   await wait("document.getElementById('sidebarScroll').scrollTop > 0");
-  assert.equal((await evaluate(box('#sidebarMore > .sidebar-secondary'))).top, panelTop,
-    'the wheel outside 更多 must not scroll its list');
 });

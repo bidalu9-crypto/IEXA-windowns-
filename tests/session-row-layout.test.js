@@ -46,6 +46,10 @@ function seedWorkspace(dir) {
       pinned: false,
     })),
   }));
+  fs.mkdirSync(path.join(workspace, '.iexa-sessions'));
+  fs.writeFileSync(path.join(workspace, '.iexa-sessions', 'sess_2.json'), JSON.stringify([
+    { role: 'assistant', content: 'reply', timestamp: now - 2 * 3600000 },
+  ]));
   return workspace;
 }
 
@@ -129,6 +133,9 @@ test('real browser: session rows keep one width and ellipsise long titles', { sk
   await wait("document.body && document.body.dataset.mobileClient === 'desktop'", 'app shell');
   await wait("document.querySelectorAll('.session-item').length === 4", 'session rows');
 
+  const timeFor = id => evaluate(`document.querySelector('.session-item[data-id="${id}"] .session-item-time').textContent.trim()`);
+  assert.equal(await timeFor('sess_2'), await evaluate("IexaI18n.t('time.hoursAgo',{count:2})"));
+  assert.equal(await timeFor('sess_1'), await evaluate("IexaI18n.t('time.justNow')"));
   const measure = () => evaluate(`(() => {
     const list = document.querySelector('.sessions-list');
     const listBox = list.getBoundingClientRect();
@@ -179,8 +186,8 @@ test('real browser: session rows keep one width and ellipsise long titles', { sk
     assert.ok(Math.abs(shot.search.right - shot.list.right) <= 1, `${context}: search box right ${shot.search.right} vs rows ${shot.list.right}`);
 
     // 5. Long titles ellipsise; short ones stay intact.
-    const long = shot.rows[3];
-    const short = shot.rows[0];
+    const long = shot.rows.find(row => row.text === TITLES[3]);
+    const short = shot.rows.find(row => row.text === TITLES[0]);
     assert.equal(long.whiteSpace, 'nowrap', `${context}: long title wraps`);
     assert.equal(long.overflow, 'ellipsis', `${context}: long title has no ellipsis`);
     assert.ok(long.titleScroll > long.titleClient, `${context}: long title should be truncated (${long.titleScroll} > ${long.titleClient})`);
@@ -206,7 +213,7 @@ test('real browser: session rows keep one width and ellipsise long titles', { sk
     return title.classList.contains('is-marquee');
   })()`), false, 'leaving the title stops the glide');
 
-  // 7. The three row actions live behind one dots trigger.
+  // All row actions live behind one dots trigger.
   await evaluate("document.querySelector('.session-item-more').click(); true");
   await wait("!!document.querySelector('.session-menu')", 'session menu');
   const menu = await evaluate(`(() => {
@@ -221,7 +228,7 @@ test('real browser: session rows keep one width and ellipsise long titles', { sk
       focused: document.activeElement === el.querySelector('.session-menu-item'),
     };
   })()`);
-  assert.deepEqual(menu.labels, ['置顶会话', '存档会话', '删除会话']);
+  assert.deepEqual(menu.labels, ['锁定会话', '重命名', '置顶会话', '存档会话', '无分类', '删除会话']);
   assert.equal(menu.role, 'menu');
   assert.equal(menu.expanded, 'true');
   assert.equal(menu.inside, true, 'the menu stays inside the viewport');
@@ -230,5 +237,31 @@ test('real browser: session rows keep one width and ellipsise long titles', { sk
   assert.equal(await evaluate("!!document.querySelector('.session-menu')"), false, 'Escape closes the menu');
   assert.equal(await evaluate("document.activeElement === document.querySelector('.session-item-more')"), true, 'focus returns to the trigger');
 
+  const order = () => evaluate("Array.from(document.querySelectorAll('.session-item'), row => row.dataset.id)");
+  assert.deepEqual(await order(), ['sess_1','sess_3','sess_4','sess_2']);
+  await evaluate("toggleSessionPin('sess_2')");
+  await wait("document.querySelector('.session-item').dataset.id === 'sess_2' && !!document.querySelector('.session-item.pinned .session-pin-badge svg')", 'pin badge and ordering');
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.session-item.pinned')).backgroundColor !== getComputedStyle(document.querySelector('.session-item:not(.pinned):not(.active)')).backgroundColor"), true);
+  // Exercise the shared send path before any upload or model response completes.
+  await evaluate(`window.__prepare = prepareAttachmentsForChat;
+    prepareAttachmentsForChat = () => new Promise(() => {});
+    void runChatTurn('ordering test', 'ordering test', [], {});
+    prepareAttachmentsForChat = __prepare;`);
+  assert.deepEqual((await order()).slice(0, 2), ['sess_2', 'sess_3']);
+  await evaluate("setProcessing(false); toggleSessionPin('sess_2')");
+  assert.equal(await evaluate("!!document.querySelector('.session-pin-badge')"), false);
+
+  // Leave a running turn mid-progress. No new event is sent after returning.
+  await evaluate(`window.__agent = currentSessionId; setProcessing(true);
+    currentAssistantMsg = addMessage('assistant', 'agent-progress-marker'); window.__bubble = currentAssistantMsg;
+    IexaPlanDock.setTodos(__agent, [{content:'step-one',status:'in_progress'}]);
+    snapshotActiveSessionRuntime();`);
+  await evaluate("IexaNaturalChat.applyMode('natural')");
+  assert.equal(await evaluate("visibleChatMessages.contains(__bubble)"), false);
+  await evaluate("withSessionRuntime(__agent, () => IexaPlanDock.setTodos(__agent, [{content:'step-two',status:'in_progress'}]))");
+  assert.equal(await evaluate("document.getElementById('planDock').hidden"), true);
+  await evaluate("IexaNaturalChat.applyMode('standard')");
+  assert.equal(await evaluate("currentSessionId === __agent && currentAssistantMsg === __bubble && visibleChatMessages.contains(__bubble) && isProcessing"), true);
+  assert.equal(await evaluate("!document.getElementById('planDock').hidden && IexaPlanDock.getTodos()[0].content === 'step-two'"), true);
   assert.deepEqual(exceptions, [], 'no renderer exceptions while measuring');
 });

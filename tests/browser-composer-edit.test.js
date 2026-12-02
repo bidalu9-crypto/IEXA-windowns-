@@ -142,7 +142,9 @@ test('real browser: 重新编辑 replaces the tail and an image chip previews', 
   await evaluate("void sendMessage(); true");
   await wait("Array.isArray(window.__resets) && window.__resets.length === 1");
   await wait("!!window.__chatBody");
-  assert.deepEqual(await evaluate('window.__resets[0]'), { messageIndex: 2, retainSelected: false });
+  assert.equal(await evaluate('window.__resets[0].messageIndex'), 2);
+  assert.equal(await evaluate('window.__resets[0].retainSelected'), false);
+  assert.equal(await evaluate('window.__resets[0].target.content'), '第二问有错字');
   assert.equal(await evaluate('window.__chatBody.message'), '第二问已修正');
 
   await wait("document.getElementById('composerEditStrip').hidden === true");
@@ -200,4 +202,18 @@ test('real browser: 重新编辑 replaces the tail and an image chip previews', 
   await wait("!document.querySelector('.attach-chip')");
   assert.equal(await evaluate("document.getElementById('imagePreviewOverlay').style.display !== 'flex'"), true,
     'removing an attachment does not open the preview');
+
+  // Editing must fill synchronously and resend must not fetch the transcript.
+  await evaluate(`window.__historyReads = 0; const actionFetch = window.fetch;
+    window.fetch = (input, init) => {
+      if (String(input).endsWith('/api/sessions/' + currentSessionId) && (!init?.method || init.method === 'GET')) window.__historyReads++;
+      return actionFetch(input, init);
+    };`);
+  assert.equal(await evaluate(`(() => { const row = document.querySelector('#chatMessages .message.user');
+    row.querySelector('[data-action="edit"]').click(); return chatInput.value; })()`), '第一问');
+  await evaluate(`cancelPendingEdit(true); window.__chatBody = null;
+    document.querySelector('#chatMessages .message.user [data-action="resend"]').click(); true`);
+  await wait("window.__chatBody?.message === '第一问'");
+  assert.equal(await evaluate('window.__historyReads'), 0);
+  assert.equal(await evaluate('window.__resets.length'), 2);
 });
