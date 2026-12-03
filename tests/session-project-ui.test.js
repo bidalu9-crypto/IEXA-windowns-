@@ -16,9 +16,13 @@ function setup(t) {
     API_BASE: '', sessionsList: w.document.getElementById('sessionsList'), currentSessionId: 'a-new', projectRoot: 'C:\\work\\alpha',
     sessionsCache: [], sessionRuntimes: new Map(), escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
     uiIcon: name => `<svg data-icon="${name}"></svg>`, formatTime: value => String(value),
+    // The category panel lives in app.js; this harness renders the list only, and
+    // no test here files conversations into a category.
+    sidebarCategories: () => [],
+    naturalSpeakingSessions: new Set(),
     IexaDialogs: { alert: async () => {} },
   });
-  w.eval(functions(['renderSessionList', 'readCollapsedProjects', 'writeCollapsedProjects', 'toggleSessionPin', 'openSessionMenu', 'closeSessionMenu', 'sessionMenuOutside', 'sessionMenuKeyboard', 'sessionMenuViewportChanged']));
+  w.eval(functions(['renderSessionList', 'sessionChevronMarkup', 'restoreSidebarScroll', 'readCollapsedProjects', 'writeCollapsedProjects', 'toggleSessionPin', 'openSessionMenu', 'closeSessionMenu', 'sessionMenuOutside', 'sessionMenuKeyboard', 'sessionMenuViewportChanged']));
   return w;
 }
 

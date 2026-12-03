@@ -794,6 +794,7 @@
     'msg.ready': { zh: '就绪', en: 'Ready', ja: '準備完了' },
     /* ---- session list ---- */
     'session.noProject': { zh: '无分类', en: 'Uncategorized', ja: '未分類' },
+    'session.noProjectFolder': { zh: '无项目', en: 'No project', ja: 'プロジェクトなし' },
     'session.categories': { zh: '分类', en: 'Categories', ja: '分類' },
     'session.newCategory': { zh: '新建分类', en: 'New category', ja: '新しい分類' },
     'session.naturalHeading': { zh: '小楠现在很开心', en: 'Xiaonan is happy', ja: '小楠はごきげん' },

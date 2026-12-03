@@ -503,34 +503,41 @@ function renderSessionList() {
     return;
   }
 
-  // Group by sidebar category first. The file project is a workbench scope, so
-  // several different folders can share one category and Uncategorized holds
-  // everything the user has not filed yet.
+  // Group by project: the folder a conversation was started in is the work
+  // scope it belongs to, and the server stamps it at creation, so the list needs
+  // no extra request to rebuild it. A session filed into a named category keeps
+  // that grouping instead; anything with neither falls into the trailing bucket.
   const groups = new Map();
+  const categoryKey = id => `cat:${id}`;
+  const projectKey = root => `proj:${String(root).toLowerCase()}`;
   if (naturalMode) {
-    groups.set('', { root: '', name: '小楠(Preview)', sessions: [] });
+    groups.set('', { root: '', name: '小楠(Preview)', kind: 'natural', sessions: [] });
   } else {
     for (const category of categories) {
-      groups.set(String(category.id), { root: String(category.id), name: category.name, sessions: [] });
+      groups.set(categoryKey(category.id), { root: String(category.id), name: category.name, kind: 'category', sessions: [] });
     }
   }
   for (const session of scopedSessions) {
+    if (naturalMode) { groups.get('').sessions.push(session); continue; }
     const categoryId = String(session.categoryId || '');
-    const known = categoryId ? categories.find(entry => entry.id === categoryId) : null;
-    const key = known ? categoryId : '';
+    const known = categoryId ? categories.find(entry => String(entry.id) === categoryId) : null;
+    if (known) { groups.get(categoryKey(categoryId)).sessions.push(session); continue; }
+    const root = String(session.projectRoot || '').trim();
+    const key = projectKey(root);
     if (!groups.has(key)) {
-      groups.set(key, {
-        root: key,
-        name: known ? known.name : IexaI18n.t('session.noProject'),
-        sessions: [],
-      });
+      const name = String(session.projectName || '').trim()
+        || (root ? root.split(/[\\/]/).filter(Boolean).pop() : '')
+        || IexaI18n.t('session.noProjectFolder');
+      groups.set(key, { root, name, kind: root ? 'project' : 'uncategorized', sessions: [] });
     }
     groups.get(key).sessions.push(session);
   }
+  const groupRank = group => (group.kind === 'category' ? 0 : group.kind === 'uncategorized' ? 2 : 1);
   const orderedGroups = [...groups.values()].sort((a, b) => {
-    // Uncategorized always trails the named categories.
-    if (!a.root) return 1;
-    if (!b.root) return -1;
+    // Named categories lead, project folders follow by name, and the bucket for
+    // conversations that belong to neither trails everything.
+    const rank = groupRank(a) - groupRank(b);
+    if (rank !== 0) return rank;
     return String(a.name).localeCompare(String(b.name), 'zh-CN');
   });
   const activityTime = s => {
@@ -576,15 +583,16 @@ function renderSessionList() {
     const holdsActive = sorted.some(session => session.id === currentSessionId);
     const collapsed = collapsedProjects.has(groupKey) && !holdsActive;
     const title = escapeHtml(group.name || IexaI18n.t('session.noProject'));
-    // Named categories get rename/delete affordances; Uncategorized is a fixed
-    // bucket and only its rows can be filed elsewhere.
-    const groupTools = group.root
+    // Named categories get rename/delete affordances; project folders and the
+    // unassigned bucket carry server-owned data and are not editable here.
+    const groupTools = group.kind === 'category'
       ? `<button type="button" class="session-project-tool" data-category-rename="${escapeHtml(group.root)}" title="${IexaI18n.t('session.categoryRename')}" aria-label="${IexaI18n.t('session.categoryRename')}">${uiIcon('edit')}</button>` +
         `<button type="button" class="session-project-tool is-danger" data-category-delete="${escapeHtml(group.root)}" title="${IexaI18n.t('session.categoryDelete')}" aria-label="${IexaI18n.t('session.categoryDelete')}">${uiIcon('trash')}</button>`
       : '';
+    const groupIcon = group.kind === 'uncategorized' || group.kind === 'natural' ? 'chat' : 'folder';
     return `<section class="session-project-group${collapsed ? ' is-collapsed' : ''}${naturalMode ? ' is-natural' : ''}" data-project-root="${escapeHtml(group.root)}">
       <div class="session-project-head">
-        <button type="button" class="session-project-heading" data-project-toggle="${escapeHtml(group.root)}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${title}">${sessionChevronMarkup()}${uiIcon(group.root ? 'folder' : 'chat')}<span>${escapeHtml(group.name || IexaI18n.t('session.noProject'))}</span><b>${sorted.length}</b></button>
+        <button type="button" class="session-project-heading" data-project-toggle="${escapeHtml(group.root)}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${title}">${sessionChevronMarkup()}${uiIcon(groupIcon)}<span>${escapeHtml(group.name || IexaI18n.t('session.noProjectFolder'))}</span><b>${sorted.length}</b></button>
         ${groupTools}
       </div>
       <div class="session-project-items">${sorted.map(renderItem).join('')}</div>
