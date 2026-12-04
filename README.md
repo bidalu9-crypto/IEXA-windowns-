@@ -279,6 +279,10 @@ Electron 会先弹出画面选择器，选择屏幕或窗口后再框选。
 
 ---
 
+## 社区
+
+本项目已发布到 [Linux.do](https://linux.do) 平台，可以在那里发现我们、参与讨论。
+
 ## 许可证
 
 [Apache License 2.0](./LICENSE)
