@@ -388,6 +388,27 @@ function projectInfo() {
         categories: projectState.categories,
     };
 }
+/**
+ * 项目被「换个位置打开」时，把绑在旧路径上的会话一起搬过去。
+ * 判据是叶子目录名相同：D:\X → C:\...\X 就是同一个项目挪了盘。
+ */
+function rebindSessionsToProject(previousRoot, nextRoot) {
+    if (!previousRoot || previousRoot === nextRoot)
+        return;
+    if (path.basename(previousRoot).toLowerCase() !== path.basename(nextRoot).toLowerCase())
+        return;
+    const store = loadSessionStore();
+    let changed = false;
+    for (const session of store.sessions) {
+        if (session.projectRoot !== previousRoot)
+            continue;
+        session.projectRoot = nextRoot;
+        session.projectName = path.basename(nextRoot);
+        changed = true;
+    }
+    if (changed)
+        saveSessionStore(store);
+}
 function setProjectRoot(root) {
     if (root == null || root === '') {
         projectState.root = null;
@@ -398,8 +419,10 @@ function setProjectRoot(root) {
     if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
         return { ok: false, error: '文件夹不存在' };
     }
+    const previous = projectState.root;
     abs = fs.realpathSync.native(abs);
     projectState.root = abs;
+    rebindSessionsToProject(previous, abs);
     projectState.recent = [abs, ...projectState.recent.filter((p) => p !== abs)].slice(0, 12);
     saveProjectState(projectState);
     return { ok: true, project: projectInfo() };
@@ -536,24 +559,13 @@ function modelBindingForProfile(profile) {
         maxOutputTokens: profile.maxOutputTokens,
     };
 }
-/** Resolve a pinned session route. Existing pre-binding sessions migrate lazily. */
+/** Resolve only the route explicitly selected for this conversation. */
 function profileForSession(sessionId) {
     const settings = loadSettings();
-    const store = loadSessionStore();
-    const session = store.sessions.find((item) => item.id === sessionId);
-    const binding = session?.modelBinding;
-    if (binding) {
-        const bound = settings.profiles.find((profile) => profile.id === binding.profileId);
-        if (bound)
-            return bound;
-        return null; // A deleted profile must not silently route a pinned conversation elsewhere.
-    }
-    const fallback = settings.profiles.find((profile) => profile.id === settings.activeProfileId) || settings.profiles[0] || null;
-    if (fallback && session) {
-        session.modelBinding = modelBindingForProfile(fallback);
-        saveSessionStore(store);
-    }
-    return fallback;
+    const session = loadSessionStore().sessions.find((item) => item.id === sessionId);
+    if (session?.modelSelectionRequired || !session?.modelBinding)
+        return null;
+    return settings.profiles.find((profile) => profile.id === session.modelBinding.profileId) || null;
 }
 /** Fast is an endpoint capability, not a model-name promise. A profile must
  * explicitly opt in because many relays reject unknown service_tier fields. */
@@ -683,12 +695,29 @@ function normalizeSessionProject(session, fallbackRoot = getProjectRoot()) {
         try {
             const root = fs.realpathSync.native(session.projectRoot);
             if (fs.statSync(root).isDirectory()) {
-                session.projectRoot = root;
-                session.projectName = path.basename(root);
+                // 同一个项目换了位置（叶子目录名相同）：跟着当前项目走，否则文件面板
+                // 显示新路径、模型还在旧路径改文件，报 Path is outside the authorized roots。
+                if (fallbackRoot && root !== fallbackRoot
+                    && path.basename(root).toLowerCase() === path.basename(fallbackRoot).toLowerCase()) {
+                    session.projectRoot = fallbackRoot;
+                    session.projectName = path.basename(fallbackRoot);
+                }
+                else {
+                    session.projectRoot = root;
+                    session.projectName = path.basename(root);
+                }
             }
         }
         catch {
-            session.projectName ||= path.basename(session.projectRoot);
+            // 旧路径已经不在了：不要继续把工具根钉在死路径上，否则模型每改一个文件
+            // 都撞 Path is outside the authorized roots。回落到当前项目。
+            if (fallbackRoot) {
+                session.projectRoot = fallbackRoot;
+                session.projectName = path.basename(fallbackRoot);
+            }
+            else {
+                session.projectName ||= path.basename(session.projectRoot);
+            }
         }
     }
     if (session.pinned !== true) {
@@ -923,6 +952,12 @@ function mergeAssistantBubbles(messages) {
  *
  * 这句没有信息量，只是收尾。丢掉它，前面的内容原样保留。
  */
+/**
+ * 句首的口头禅。她原本没有这句，是某次回复里自己造出来的，然后被历史重放
+ * 一遍遍喂回给模型，变成了固定开场。这里从重放的旧话里把它剪掉。
+ * 只在服务端代码里出现，不进提示词——写进提示词等于又教了一遍。
+ */
+const TRITE_FILLER = /^(?:哄你一句|哄你一声|哄你一下)[，,、\s]*/;
 const CLOSING_LINE = /收住|收口|不收口|也不撤|不绕|不讨|留点余地|说不利索|到这儿|说到这儿|说到这份上|放过我|别逗我|别逼我|就这一句|算我输|当输给我|脸皮|厚着脸皮|你自己去填|收下这|别嫌|到底了|躲被子|躲起来|不问了|轻省|留白|说不出口|点到为止|适可而止|不再往下|差不多得了|不往细里|人没动|回我一声|回我一句|应我一声|听见了没有|就一句话|我说完了|我讲完了|不好意思|我不躲|不装矜持|就直说了|你要听|话都撂到|别装没听见|我这张脸|留着不给|慢慢来才有意思|我这是为着你好|就当我说到|我讲得够|讲得够|够细了|我可讲得|再多就真没|讲出来我自己都嫌|一句话讲尽|没词儿|捂脸|说不下去|不想讲|不跟你绕|歇着|该躺|不早了|十点多|十一点了|先去睡|早点睡|别硬撑|回个.{0,4}睡了|这个我不说|真不说|不能说|不告诉你|换个话题|别问了|我不讲了|讲不了|开不了口|你饶了我|让我缓缓|先这样吧|还不放|不肯放|非逼我|那我讲|那我说|我让一步|多讲一句|讲仔细点|说个理由|还嫌我|你说我装|真不许呀|我这边越等|晾凉|续下去|讨够|就成，|就成。|就成$/;
 /**
  * 把一条消息里所有「回避 / 元话语」的行删掉。
@@ -938,7 +973,9 @@ const CLOSING_LINE = /收住|收口|不收口|也不撤|不绕|不讨|留点余�
 function stripAvoidantLines(text) {
     const kept = [];
     for (const raw of String(text || '').split('\n')) {
-        const line = raw.trim();
+        // 她会在句首垫一句没信息量的口头禅，重放回来就成了「每段都这么开场」的
+        // 模板，越聊越像背台词。去掉这个前缀，后面真正的内容原样留着。
+        const line = raw.trim().replace(TRITE_FILLER, '').trim();
         if (!line)
             continue;
         if (CLOSING_LINE.test(line))
@@ -1298,6 +1335,8 @@ function recordTokenUsage(profile, usage) {
 }
 // ---- Agent (per session) ----
 const agentCache = new Map();
+/** In-memory route snapshots include credentials, so they stay out of persisted diagnostics. */
+const agentRouteSignatures = new WeakMap();
 /** Metadata for accepted-but-not-yet-committed steers, keyed by session+id. */
 const pendingSteerMeta = new Map();
 const steerMetaKey = (sessionId, steerId) => `${sessionId}\u0000${steerId}`;
@@ -1533,24 +1572,25 @@ function getOrCreateAgent(sessionId, expectedNatural) {
     if (pendingAgentInvalidation.has(sessionId) && agentCache.get(sessionId)?.hasBackgroundWork())
         throw new HttpServer_1.HttpError(409, '模型配置已变更，请先等待或关闭仍在运行的子代理。');
     finishPendingAgentInvalidation(sessionId);
-    let agent = agentCache.get(sessionId);
-    if (agent) {
-        // 缓存里的实例必须和这次请求的模式一致。不一致说明它是用过期数据建的，
-        // 继续用就会拿标准聊天的 prompt 冒充小楠（或反过来）。直接丢弃重建。
-        // 工作区根同理：会话建 agent 时还没绑定项目，用户之后打开了项目，实例里
-        // 钉的还是 workspace 目录，此后每条文件工具都报「授权根之外」。
-        const wantRoot = sessionProjectRoot(sessionId) || WORKSPACE_DIR;
-        const stale = agent.isNaturalChat() !== expectedNatural
-            || path.resolve(agent.workspaceRoot()) !== path.resolve(wantRoot);
-        if (stale)
-            agentCache.delete(sessionId);
-        else
-            return agent;
-    }
     const profile = profileForSession(sessionId);
     if (!profile || !profile.apiKey)
         return null;
     const session = loadSessionStoreStrict().sessions.find((item) => item.id === sessionId);
+    const routeSignature = JSON.stringify({ profile, fastModeEnabled: session?.fastModeEnabled === true });
+    let agent = agentCache.get(sessionId);
+    if (agent) {
+        const wantRoot = sessionProjectRoot(sessionId) || WORKSPACE_DIR;
+        const stale = agent.isNaturalChat() !== expectedNatural
+            || path.resolve(agent.workspaceRoot()) !== path.resolve(wantRoot)
+            || agentRouteSignatures.get(agent) !== routeSignature;
+        if (stale) {
+            if (agent.hasBackgroundWork())
+                throw new HttpServer_1.HttpError(409, '模型配置已变更，请先等待或关闭仍在运行的子代理。');
+            agentCache.delete(sessionId);
+        }
+        else
+            return agent;
+    }
     const bot = session?.botId ? botStore.get(session.botId) : undefined;
     if (session?.botId && !bot)
         throw new HttpServer_1.HttpError(409, '此会话关联的 Bot 已删除，历史记录仍保留。');
@@ -1669,6 +1709,7 @@ function getOrCreateAgent(sessionId, expectedNatural) {
         clearPermissionSubscription(idle);
         clearQuestionSubscription(idle);
     }
+    agentRouteSignatures.set(agent, routeSignature);
     agentCache.set(sessionId, agent);
     return agent;
 }
@@ -3291,6 +3332,7 @@ function createServer(auth) {
             }
             if (req.method === 'POST') {
                 let requestedRoot;
+                let requestedProfileId;
                 let naturalMode = false;
                 try {
                     const body = JSON.parse(await (0, HttpServer_1.readBody)(req) || '{}');
@@ -3298,6 +3340,11 @@ function createServer(auth) {
                         throw new Error('会话请求格式无效');
                     if (body.ideProjectRoot !== undefined)
                         requestedRoot = (0, IDEContext_1.resolveIDEWorkspaceRoot)(body.ideProjectRoot);
+                    if (body.profileId !== undefined) {
+                        if (typeof body.profileId !== 'string' || !body.profileId.trim())
+                            throw new Error('模型 ID 格式无效');
+                        requestedProfileId = body.profileId.trim();
+                    }
                     naturalMode = body.natural === true;
                 }
                 catch (error) {
@@ -3318,7 +3365,13 @@ function createServer(auth) {
                     }
                 }
                 const store = loadSessionStore();
-                const initialProfile = activeProfile();
+                const initialProfile = requestedProfileId
+                    ? loadSettings().profiles.find((profile) => profile.id === requestedProfileId)
+                    : undefined;
+                if (requestedProfileId && !initialProfile) {
+                    (0, HttpServer_1.jsonReply)(res, 404, { error: '模型不存在。' });
+                    return;
+                }
                 const projectRoot = requestedRoot || getProjectRoot();
                 const now = Date.now();
                 const session = {
@@ -3330,6 +3383,7 @@ function createServer(auth) {
                     updated: now,
                     messageCount: 0,
                     modelBinding: initialProfile ? modelBindingForProfile(initialProfile) : undefined,
+                    modelSelectionRequired: !initialProfile,
                     projectRoot: projectRoot || '',
                     projectName: projectRoot ? path.basename(projectRoot) : '无项目',
                     pinned: false,
@@ -3651,14 +3705,15 @@ function createServer(auth) {
                         (0, HttpServer_1.jsonReply)(res, 404, { error: '会话或模型不存在。' });
                         return;
                     }
-                    if (runningSessionIds.has(sessionId)) {
-                        (0, HttpServer_1.jsonReply)(res, 409, { error: '请等待当前会话任务结束后再切换模型。' });
+                    if (runningSessionIds.has(sessionId) || agentCache.get(sessionId)?.hasBackgroundWork()) {
+                        (0, HttpServer_1.jsonReply)(res, 409, { error: '请等待当前会话及子代理任务结束后再切换模型。' });
                         return;
                     }
                     // Drop only this idle cached AgentLoop: its next turn rehydrates under
                     // the newly selected per-session profile and context capacity.
                     agentCache.delete(sessionId);
                     session.modelBinding = modelBindingForProfile(profile);
+                    session.modelSelectionRequired = false;
                     session.updated = Date.now();
                     saveSessionStore(store);
                     (0, HttpServer_1.jsonReply)(res, 200, { ok: true, session });
@@ -3682,8 +3737,8 @@ function createServer(auth) {
                         (0, HttpServer_1.jsonReply)(res, 404, { error: '会话或模型不存在。' });
                         return;
                     }
-                    if (runningSessionIds.has(sessionId)) {
-                        (0, HttpServer_1.jsonReply)(res, 409, { error: '请等待当前会话任务结束后再切换 Fast 模式。' });
+                    if (runningSessionIds.has(sessionId) || agentCache.get(sessionId)?.hasBackgroundWork()) {
+                        (0, HttpServer_1.jsonReply)(res, 409, { error: '请等待当前会话及子代理任务结束后再切换 Fast 模式。' });
                         return;
                     }
                     if (enabled === true && !profileSupportsFastMode(profile)) {
@@ -3827,7 +3882,8 @@ function createServer(auth) {
                 const store = loadSessionStore();
                 store.sessions = store.sessions.filter(s => s.id !== sid);
                 if (store.activeSessionId === sid) {
-                    store.activeSessionId = store.sessions.find(session => session.archived !== true)?.id || '';
+                    store.activeSessionId = store.sessions.find(session => session.archived !== true
+                        && (session.natural === true) === (guard?.natural === true))?.id || '';
                 }
                 saveSessionStore(store);
                 broadcastSessionEvent('session_changed', { sessionId: sid, reason: 'deleted' });
@@ -3995,6 +4051,19 @@ function createServer(auth) {
                     throw new Error('message required');
                 if (!sessionId)
                     throw new Error('sessionId required');
+                const botSession = loadSessionStoreStrict().sessions.find(item => item.id === sessionId);
+                if (!botSession) {
+                    (0, HttpServer_1.jsonReply)(res, 404, { error: '会话不存在或尚未加载，请重试。' });
+                    return;
+                }
+                if (botSession.modelSelectionRequired || !botSession.modelBinding) {
+                    (0, HttpServer_1.jsonReply)(res, 409, { error: '请选择模型。' });
+                    return;
+                }
+                if (parsed.expectedProfileId !== undefined && parsed.expectedProfileId !== botSession.modelBinding.profileId) {
+                    (0, HttpServer_1.jsonReply)(res, 409, { error: '会话模型已变更，请重新选择模型后发送。' });
+                    return;
+                }
                 const profile = profileForSession(sessionId);
                 // Resolve the level against the model actually bound to this session.
                 // The UI may retain a higher global setting from another model, but a
@@ -4006,7 +4075,6 @@ function createServer(auth) {
                 // 这个会话是不是小楠：唯一可信来源，读不出来就抛错。
                 // 绝不静默当成标准聊天——那会让小楠用标准聊天的 prompt 回话。
                 const naturalTurnContext = readSessionNatural(sessionId);
-                const botSession = loadSessionStoreStrict().sessions.find(item => item.id === sessionId);
                 if (botSession?.botId && !botStore.get(botSession.botId)) {
                     (0, HttpServer_1.jsonReply)(res, 409, { error: '此会话关联的 Bot 已删除，历史记录仍保留。' });
                     return;
@@ -4055,8 +4123,17 @@ function createServer(auth) {
                     agent = null;
                 }
                 const needHydrate = !agent || agent.getHistoryLength() === 0;
-                if (!agent) {
-                    agent = getOrCreateAgent(sessionId, naturalTurnContext);
+                // 每一轮都走 getOrCreateAgent，不再「有实例就跳过」。
+                //
+                // 那条 if 是漏的：实例可能是在别处先建出来的（子代理查询、启动期预建、
+                // 上一轮失败后残留），带着标准聊天的 prompt。只要它还在缓存里，这里就
+                // 永远不会走到 getOrCreateAgent，里面的模式比对也就永远不执行——她会
+                // 一直用标准助手的人格回答，表现就是不认人、开口就拒。
+                agent = getOrCreateAgent(sessionId, naturalTurnContext);
+                // 建回来的实例必须和这一轮的模式一致。不一致说明有人绕过了上面的
+                // 比对，宁可报错让他重启，也不能拿标准聊天的人格顶着小楠说话。
+                if (agent && agent.isNaturalChat() !== naturalTurnContext) {
+                    throw new HttpServer_1.HttpError(500, '会话模式与执行器不一致，请重启客户端。');
                 }
                 if (!agent) {
                     (0, HttpServer_1.jsonReply)(res, 400, { error: '创建 Agent 失败。' });
