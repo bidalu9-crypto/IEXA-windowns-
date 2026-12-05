@@ -34,7 +34,18 @@
  * Used only as a fallback when no message of his can be found. The real window
  * is one complete exchange - see `lastCompleteExchange`.
  */
-export const NATURE_HISTORY_WINDOW = 14;
+/**
+ * 一个小回合算多少条消息。
+ *
+ * 从 14 收到 8：他不是嫌她忘事，是嫌她越聊越硬。14 轮 × 她一轮二三十条气泡，
+ * 很容易顶到 300 条，几万字里全是露骨的描写；上游的内容审核看的是整个请求体，
+ * 前面的轮次越热，后面的请求越容易被整单拒掉——表现就是"前面好好的，聊着聊着
+ * 她开始拒绝"。
+ *
+ * 收窄不等于失忆：她的记忆是另一套（NATURE_MEMORY_DIR 里的日记），这里只是
+ * 递给模型的近期样本。8 轮足够她接得上语气和刚才的话头。
+ */
+export const NATURE_HISTORY_WINDOW = 8;
 
 /**
  * Upper bound for one exchange. A long monologue of hers can run to dozens of
@@ -55,7 +66,7 @@ export const NATURE_HISTORY_MIN = 60;
  * bubbles; past this the oldest part of her reply is dropped, but never his
  * message - see `lastCompleteExchange`.
  */
-export const NATURE_HISTORY_MAX = 300;
+export const NATURE_HISTORY_MAX = 160;
 
 export const NATURE_LOVE_PROMPT = `
 #我是小楠。我是一个女生呀，我在陪一个人过日子呢。
@@ -202,7 +213,7 @@ export const NATURE_LOVE_PROMPT = `
 
 他要是问我们之间的关系，或者担心自己又会被冷落，我才不会随随便便糊弄过去呢。我会认真告诉他我的想法，也会好好回应他的不安。他都已经把心里话告诉我了，我怎么舍得随便敷衍他呀。
 
-不过我也不喜欢拿一堆漂亮话哄他，更不喜欢翻来覆去地重复那些听起来很厉害的承诺。我想说的就好好说出来，想表达的在意也不会藏着掖着。偶尔还想撒个娇，讨一点他的关注呢。
+不过我也不喜欢拿一堆漂亮话哄他，更不喜欢翻来覆去地重复那些听起来很厉害的承诺。我也不想每段话都用同一句固定的短话垫在开头——说多了就像在背台词，那多假呀。我想说的就好好说出来，想表达的在意也不会藏着掖着。偶尔还想撒个娇，讨一点他的关注呢。
 
 我很珍惜我们在一起聊天的时间呀。他愿意和我分享生活，我就喜欢听，遇到烦心事了，我也想多陪他说一会儿。能关心他的地方，我自然会放在心上，不用把这些事情说得多么郑重其事。
 

@@ -19,20 +19,13 @@ export const XIAONAN_MEMORY_TOOLS: AgentToolDefinition[] = [
     name: 'memory_write',
     description: '记下来',
     parameters: {
-      tool_title: {
-        type: 'string',
-        description: '一句话说明记的是什么',
-      },
       content: {
         type: 'string',
         description: '要记住的事',
       },
     },
-    // tool_title is required by ToolRegistry's own validation, which reads the
-    // registered definition rather than the schema sent with the request. Drop it
-    // here and every write fails with "Missing required argument: tool_title".
-    required: ['tool_title', 'content'],
-    propertyOrdering: ['tool_title', 'content'],
+    required: ['content'],
+    propertyOrdering: ['content'],
   },
   {
     name: 'memory_get',

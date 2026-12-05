@@ -101,6 +101,7 @@
     'model.modelFailed': { zh: '切换本会话模型失败。', en: 'Could not switch this conversation model.', ja: 'この会話のモデルを切り替えられませんでした。' },
     'model.none': { zh: '— 尚未配置模型 —', en: '— No model configured —', ja: '— モデルが未設定です —' },
     'model.addInSettings': { zh: '请在设置中添加模型', en: 'Add a model in Settings', ja: '設定でモデルを追加してください' },
+    'model.choose': { zh: '请选择模型', en: 'Select a model', ja: 'モデルを選択してください' },
     'model.auto': { zh: '自动', en: 'Auto', ja: '自動' },
     'model.autoHint': { zh: '按模型上下文上限', en: 'Follows the model context window', ja: 'モデルのコンテキスト上限に合わせる' },
     'model.preset128': { zh: '约 12.8 万 token', en: 'about 128K tokens', ja: '約 12.8 万トークン' },

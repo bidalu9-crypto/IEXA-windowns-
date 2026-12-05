@@ -2114,6 +2114,8 @@ async function sendMessage(event) {
     if (!currentSessionId) return;
   }
 
+  if (!requireSessionModel()) return;
+
   // An edited message replaces its tail; a stale one is simply forgotten.
   if (pendingEdit) {
     if (pendingEdit.sessionId !== currentSessionId) cancelPendingEdit(false);
@@ -2191,11 +2193,20 @@ async function prepareAttachmentsForChat(attachments, sessionId, opts) {
   return prepared;
 }
 
+function requireSessionModel() {
+  const session = sessionsCache.find(item => item.id === currentSessionId);
+  if (session && !session.modelSelectionRequired && session.modelBinding?.profileId) return true;
+  addError(IexaI18n.t('model.choose'));
+  setModelMenuOpen(true);
+  return false;
+}
+
 async function runChatTurn(message, displayText, attachments, opts) {
   opts = opts || {};
-  if (isProcessing) return;
+  if (isProcessing || !requireSessionModel()) return;
   const sessionId = currentSessionId;
   const turnThinkingLevel = currentThinkingLevel;
+  const expectedProfileId = sessionsCache.find(item => item.id === sessionId)?.modelBinding?.profileId;
   const turnToken = ++activeChatTurnToken;
   // Measured from the send, so attachment uploads count toward the turn timer.
   const turnStartedAt = Date.now();
@@ -2234,6 +2245,7 @@ async function runChatTurn(message, displayText, attachments, opts) {
       body: JSON.stringify({
         message: message || displayText,
         sessionId: sessionId,
+        expectedProfileId,
         continueTurn: opts.continueTurn === true,
         attachments: (preparedAttachments || []).map(function (a) {
           return {

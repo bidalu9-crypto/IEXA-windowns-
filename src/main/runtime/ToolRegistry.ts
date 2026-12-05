@@ -138,6 +138,13 @@ export class ToolRegistry {
     const tool = this.get(name);
     if (!tool) throw new Error(`Unknown tool: ${name}. ${this.suggest(name)}`);
     if (args === null || typeof args !== 'object' || Array.isArray(args)) throw new Error('Tool arguments must be an object.');
+    // tool_title 只是给界面看的标签。模型漏了就补一个，不要让整次调用失败：
+    // 记忆读写这类工具被 "Missing required argument: tool_title" 打死，丢的是
+    // 真正要做的事，而缺的只是一个标题。
+    if (own(tool.parameters, 'tool_title')
+      && (!own(args, 'tool_title') || args.tool_title === undefined || args.tool_title === null || String(args.tool_title).trim() === '')) {
+      args.tool_title = tool.name;
+    }
     for (const required of tool.required || []) if (!own(args, required) || args[required] === undefined || args[required] === null) throw new Error(`Missing required argument: ${required}`);
     for (const key of Object.keys(args)) if (!own(tool.parameters, key)) throw new Error(`Unknown argument: ${key}. Valid: ${Object.keys(tool.parameters).join(', ') || '(none)'}`);
     const state = { nodes: 0, repairs: [] as string[] };

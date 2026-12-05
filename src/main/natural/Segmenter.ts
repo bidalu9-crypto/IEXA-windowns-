@@ -68,8 +68,29 @@ function replyBeats(sentence: string): string[] {
   return beats;
 }
 
+/**
+ * 去掉模型爱写的 markdown 强调记号。
+ *
+ * 气泡是按句、按逗号、按 48 字切出来的，一旦切在 \*\*…\*\* 中间，就有一条气泡
+ * 以 \*\* 开头、另一条以 \*\* 结尾，屏幕上直接是两个字面星号。聊天里这几个
+ * 记号本来也没有意义——短句里加粗没人看，切碎了却一定露馅。
+ */
+function stripEmphasis(text: string): string {
+  return String(text || '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/__(.+?)__/g, '$1')
+    .replace(/~~(.+?)~~/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*(.+?)\*/g, '$1')
+    // 落单的记号（模型只写了半边，或上一步已经拆散）也一并清掉。
+    .replace(/\*\*/g, '')
+    .replace(/__/g, '')
+    // 行首残留的记号最容易正好落在气泡开头，单独收一遍。
+    .replace(/^[\s*_~`]+/gm, '');
+}
+
 export function segmentNaturalReply(text: string, mode: 'proactive' | 'reply' = 'proactive'): string[] {
-  const raw = String(text || '').trim();
+  const raw = stripEmphasis(String(text || '')).trim();
   if (!raw) return [];
 
   const sentences: string[] = [];

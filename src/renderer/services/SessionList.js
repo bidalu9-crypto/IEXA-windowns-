@@ -160,7 +160,7 @@ function sessionVersion(session) {
   // read, so including it made every 1.5s poll look like a change and repaint
   // the sidebar. Message count plus the visible fields already move whenever
   // anything the list actually shows changes.
-  return `${Number(session?.lastMessageAt) || 0}:${Number(session?.messageCount) || 0}:${session?.title || ''}:${session?.archived === true}:${session?.pinned === true}:${Number(session?.pinnedAt) || 0}:${session?.locked === true}:${session?.projectRoot || ''}:${session?.categoryId || ''}`;
+  return `${Number(session?.lastMessageAt) || 0}:${Number(session?.messageCount) || 0}:${session?.title || ''}:${session?.archived === true}:${session?.pinned === true}:${Number(session?.pinnedAt) || 0}:${session?.locked === true}:${session?.projectRoot || ''}:${session?.categoryId || ''}:${session?.modelSelectionRequired === true}:${session?.modelBinding?.profileId || ''}`;
 }
 
 function rememberSessionVersions(sessions) {
@@ -168,13 +168,25 @@ function rememberSessionVersions(sessions) {
   for (const session of sessions) sessionSyncSnapshot.set(session.id, sessionVersion(session));
 }
 
-async function loadSessionList() {
+let sessionMetadataRevision = 0;
+let sessionMutationDepth = 0;
+function beginSessionMutation() { sessionMutationDepth++; sessionMetadataRevision++; }
+function endSessionMutation() { sessionMutationDepth--; sessionMetadataRevision++; }
+function sessionInCurrentMode(session) {
+  return session.archived !== true && (session.natural === true)
+    === (window.IexaNaturalChat?.currentChatMode?.() === 'natural');
+}
+
+async function loadSessionList(allowMutation = false) {
+  if (sessionMutationDepth && !allowMutation) return;
+  const revision = sessionMetadataRevision;
   try {
     const [resp] = await Promise.all([
       fetch(`${API_BASE}/api/sessions`),
       loadSidebarCategories(),
     ]);
     const data = await resp.json();
+    if (revision !== sessionMetadataRevision) return;
     sessionsCache = data.sessions || [];
     rememberSessionVersions(sessionsCache);
     // If no active session, pick first or create one
@@ -185,17 +197,14 @@ async function loadSessionList() {
       // the sidebar is on natural chat showed the wrong transcript under the
       // right label.
       const naturalMode = window.IexaNaturalChat?.currentChatMode() === 'natural';
-      const usable = sessionsCache.filter((session) => session.archived !== true);
-      const activeId = (naturalMode
-        ? usable.find((session) => session.natural === true)?.id
-        : usable.find((session) => session.id === data.activeSessionId && session.natural !== true)?.id
-          || usable.find((session) => session.natural !== true)?.id)
-        || usable.find((session) => session.id === data.activeSessionId)?.id
-        || usable[0]?.id;
+      const usable = sessionsCache.filter(sessionInCurrentMode);
+      const activeId = usable.find(session => session.id === data.activeSessionId)?.id || usable[0]?.id;
       if (activeId) await switchSession(activeId, false);
+      else if (naturalMode) await window.IexaNaturalChat.applyMode('natural');
       else await createSession();
     } else if (sessionsCache.length === 0 && !currentSessionId) {
-      await createSession();
+      if (window.IexaNaturalChat?.currentChatMode?.() === 'natural') await window.IexaNaturalChat.applyMode('natural');
+      else await createSession();
     }
     renderSessionList();
   } catch (err) {
@@ -204,6 +213,8 @@ async function loadSessionList() {
 }
 
 async function syncConversationMetadata(forceCurrentRefresh = false, forceSessionId = '', changeReason = '') {
+  if (sessionMutationDepth) return;
+  const revision = sessionMetadataRevision;
   if (sessionSyncInFlight) {
     queuedSessionSync = true;
     if (forceCurrentRefresh || forceSessionId) queuedSessionSyncSessionId = forceSessionId || currentSessionId;
@@ -214,6 +225,7 @@ async function syncConversationMetadata(forceCurrentRefresh = false, forceSessio
     const response = await fetch(`${API_BASE}/api/sessions`, { cache: 'no-store' });
     if (!response.ok) return;
     const data = await response.json();
+    if (revision !== sessionMetadataRevision || sessionMutationDepth) return;
     const nextSessions = Array.isArray(data.sessions) ? data.sessions : [];
     const changed = new Set();
     const nextIds = new Set(nextSessions.map((session) => session.id));
@@ -236,10 +248,11 @@ async function syncConversationMetadata(forceCurrentRefresh = false, forceSessio
     // window. Move to the newest remaining conversation instead of leaving a
     // composer attached to an id that no longer exists on disk.
     if (currentSessionId && !nextIds.has(currentSessionId)) {
-      const replacement = nextSessions.find(session => session.archived !== true)?.id || '';
+      const replacement = nextSessions.find(sessionInCurrentMode)?.id || '';
       currentSessionId = '';
       visibleSessionId = '';
       if (replacement) await switchSession(replacement, false);
+      else if (window.IexaNaturalChat?.currentChatMode?.() === 'natural') await window.IexaNaturalChat.applyMode('natural');
       else await createSession();
       return;
     }
@@ -247,7 +260,10 @@ async function syncConversationMetadata(forceCurrentRefresh = false, forceSessio
     for (const sessionId of changed) {
       if (sessionId !== currentSessionId && !sessionRuntimes.get(sessionId)?.isProcessing) sessionRuntimes.delete(sessionId);
     }
-    if (oldListVersion !== newListVersion) renderSessionList();
+    if (oldListVersion !== newListVersion) {
+      renderSessionList();
+      void refreshModelSelector().catch(() => {});
+    }
     // The badge reads from sessionsCache, so it follows every list refresh -
     // including one triggered by a reconnect after the tab was asleep.
     window.IexaNaturalChat?.renderUnreadBadge?.();
@@ -848,6 +864,7 @@ async function createSession() {
   // 按钮已经停用，这里再挡一道，Ctrl+N、命令面板和将来任何调用点都进不来。
   // 切回 Agent 时 chatMode 已经是 standard，那条回退路径不受影响。
   if (window.IexaNaturalChat?.currentChatMode?.() === 'natural') return;
+  beginSessionMutation();
   try {
     // A new session must not cancel a different session running in background.
     const createEpoch = sessionViewEpoch;
@@ -861,14 +878,18 @@ async function createSession() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ natural: true }),
       }
-      : { method: 'POST' });
+      : { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}) });
     const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || '创建会话失败');
     if (data.session) {
       if (createEpoch !== sessionViewEpoch || createRequest !== sessionCreateRequest) { await loadSessionList(); return; }
       ++sessionViewEpoch;
       snapshotActiveSessionRuntime(true);
       currentSessionId = data.session.id;
       visibleSessionId = currentSessionId;
+      sessionsCache = [data.session, ...sessionsCache.filter(item => item.id !== data.session.id)];
+      refreshModelSelector().catch(() => {});
       activatedSessionId = currentSessionId;
       syncSubAgentView();
       sessionRuntimes.set(currentSessionId, { fragment: document.createDocumentFragment(), historyReady: true, isProcessing: false, currentToolBlocks: {}, promptQueue: [] });
@@ -877,12 +898,13 @@ async function createSession() {
       showWelcome();
       setProcessing(false);
       snapshotActiveSessionRuntime();
-      await loadSessionList();
+      await loadSessionList(true);
+      await refreshModelSelector();
       chatInput.focus();
     }
   } catch (err) {
     console.error('Failed to create session:', err);
-  }
+  } finally { endSessionMutation(); }
 }
 
 function applySessionProject(project) {
@@ -1177,6 +1199,13 @@ async function switchSession(id, updateList = true) {
   if (typeof chatViewIsActive === 'function' && !chatViewIsActive()) {
     document.querySelector('.nav-btn[data-view="chat"]')?.click();
   }
+  const targetSession = sessionsCache.find(session => session.id === id);
+  if (targetSession && window.IexaNaturalChat) {
+    const targetMode = targetSession.natural === true ? 'natural' : 'standard';
+    if (window.IexaNaturalChat.currentChatMode() !== targetMode) {
+      void window.IexaNaturalChat.applyMode(targetMode, { skipNavigation: true });
+    }
+  }
   if (!id || (id === visibleSessionId && sessionRuntimes.get(id)?.historyReady)) return;
   // An edit belongs to the conversation that showed it; leaving drops the mode
   // but keeps the draft text, which the user may still want to send.
@@ -1192,6 +1221,7 @@ async function switchSession(id, updateList = true) {
   }
   currentSessionId = id;
   visibleSessionId = id;
+  refreshModelSelector().catch(() => {});
   window.IexaTrajectory?.switchSession?.();
   window.IexaPlanDock?.selectSession(id);
   window.IexaQueueDock?.reset();
@@ -1239,6 +1269,7 @@ async function switchSession(id, updateList = true) {
 
   // Load messages
   try {
+    const metadataRevision = sessionMetadataRevision;
     const resp = await fetch(`${API_BASE}/api/sessions/${id}`);
     if (!resp.ok) throw new Error(`History HTTP ${resp.status}`);
     const data = await resp.json();
@@ -1261,8 +1292,8 @@ async function switchSession(id, updateList = true) {
     targetRuntime.historyRenderedCount = 0;
     const msgs = data.messages || [];
 
-    // Refresh this session's pinned model metadata from the server.
-    if (data.session) {
+    // A model selection may complete while a large transcript downloads.
+    if (data.session && metadataRevision === sessionMetadataRevision && !sessionMutationDepth) {
       const index = sessionsCache.findIndex((item) => item.id === id);
       if (index >= 0) sessionsCache[index] = { ...sessionsCache[index], ...data.session };
     }
@@ -1389,9 +1420,11 @@ async function switchSession(id, updateList = true) {
 async function deleteSession(id) {
   if (!(await window.IexaDialogs.confirm(IexaI18n.t('session.confirmDelete')))) return;
 
+  beginSessionMutation();
   try {
     const resp = await fetch(`${API_BASE}/api/sessions/${id}`, { method: 'DELETE' });
     const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || '删除会话失败');
 
     // Remove both persisted metadata and any in-memory background stream view.
     sessionsCache = sessionsCache.filter(s => s.id !== id);
@@ -1399,28 +1432,25 @@ async function deleteSession(id) {
     if (runtime?.currentTaskTimer) window.clearInterval(runtime.currentTaskTimer);
     sessionRuntimes.delete(id);
 
-    if (id === currentSessionId) {
-      // Switch to another session or create new
-      const next = sessionsCache[0];
-      if (next) {
-        await switchSession(next.id, false);
-      } else {
-        currentSessionId = '';
-        visibleSessionId = '';
-        clearChat();
-        showWelcome();
-      }
+    if (id === visibleSessionId || id === currentSessionId) {
+      // Detach the deleted view first; selecting its replacement must not
+      // snapshot the removed transcript back into the runtime map.
+      ++sessionViewEpoch;
+      currentSessionId = '';
+      visibleSessionId = '';
+      chatMessages = visibleChatMessages;
+      clearChat();
+      setProcessing(false);
+      const next = sessionsCache.find(sessionInCurrentMode);
+      if (next) await switchSession(next.id, false);
+      else if (window.IexaNaturalChat?.currentChatMode?.() === 'natural') await window.IexaNaturalChat.applyMode('natural');
+      else await createSession();
     }
-
     renderSessionList();
-
-    // If no sessions left, create one
-    if (sessionsCache.length === 0) {
-      await createSession();
-    }
+    await refreshModelSelector();
   } catch (err) {
     console.error('Failed to delete session:', err);
-  }
+  } finally { endSessionMutation(); }
 }
 
 function startRename(sessionId) {

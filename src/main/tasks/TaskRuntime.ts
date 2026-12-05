@@ -75,8 +75,9 @@ export function createTaskScheduler(deps: TaskRuntimeDeps): TaskScheduler {
         const profile = deps.loadSettings().profiles.find((item) => item.id === profileId);
         if (!profile) throw new Error('模型已不存在');
         const binding = deps.modelBindingForProfile(profile);
-        if (session.modelBinding?.profileId === binding.profileId && session.modelBinding?.model === binding.model) return;
+        if (!session.modelSelectionRequired && session.modelBinding?.profileId === binding.profileId && session.modelBinding?.model === binding.model) return;
         session.modelBinding = binding;
+        session.modelSelectionRequired = false;
         deps.saveSessionStore(store);
       },
       sendPrompt: async (sessionId, prompt) => {

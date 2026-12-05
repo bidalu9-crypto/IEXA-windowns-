@@ -99,10 +99,11 @@
     let existing = richest(sessionsCache);
     if (!existing) {
       try {
+        const revision = typeof sessionMetadataRevision === 'undefined' ? 0 : sessionMetadataRevision;
         const response = await fetch(`${API_BASE}/api/sessions`, { cache: 'no-store' });
         if (response.ok) {
           const data = await response.json();
-          if (Array.isArray(data.sessions)) sessionsCache = data.sessions;
+          if (Array.isArray(data.sessions) && (typeof sessionMetadataRevision === 'undefined' || revision === sessionMetadataRevision)) sessionsCache = data.sessions;
           existing = richest(sessionsCache);
         }
       } catch { /* 读不到再退回创建 */ }
@@ -149,9 +150,11 @@
     if (mode === 'natural') void syncConversationMetadata();
 
     if (options.skipNavigation) return;
+    if (typeof sessionViewEpoch !== 'undefined') ++sessionViewEpoch;
 
     // 先关掉当前内容，再切。两种模式的记录不能同屏。
     try { window.IexaSessionView?.detachVisible?.(); } catch { /* view not mounted yet */ }
+    if (typeof refreshModelSelector === 'function') void refreshModelSelector().catch(() => {});
 
     try {
       if (mode === 'natural') {

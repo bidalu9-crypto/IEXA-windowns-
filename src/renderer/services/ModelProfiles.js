@@ -101,9 +101,7 @@ function thinkingWireForModel(profile) {
 
 function applyThinkingLevelUI(level) {
   currentThinkingLevel = normalizeThinkingLevel(level);
-  const boundProfileId = sessionsCache.find((session) => session.id === currentSessionId)?.modelBinding?.profileId;
-  const activeProfile = modelSelectorProfiles.find((profile) => profile.id === boundProfileId)
-    || modelSelectorProfiles.find((profile) => profile.id === activeProfileId);
+  const activeProfile = activeSessionProfile();
   const maxLevel = thinkingMaxLevelForModel(activeProfile);
   const wire = thinkingWireForModel(activeProfile);
   const levelLabel = wire === 'model-decides' ? IexaI18n.t('think.auto')
@@ -224,10 +222,10 @@ function initThinkingLevelControl() {
 // ---- Model Selector (chat bar, same popover pattern as thinking level) ----
 
 function activeSessionProfile() {
-  const boundId = sessionsCache.find((session) => session.id === currentSessionId)?.modelBinding?.profileId;
-  return modelSelectorProfiles.find((profile) => profile.id === boundId)
-    || modelSelectorProfiles.find((profile) => profile.id === activeProfileId)
-    || null;
+  const session = sessionsCache.find((item) => item.id === visibleSessionId);
+  if (session?.modelSelectionRequired) return null;
+  const boundId = session?.modelBinding?.profileId;
+  return modelSelectorProfiles.find((profile) => profile.id === boundId) || null;
 }
 function syncFastModeUI() {
   const button = document.getElementById('fastModeBtn');
@@ -270,8 +268,10 @@ function setModelMenuOpen(open) {
 }
 
 async function selectModelProfile(id) {
-  const boundId = sessionsCache.find((session) => session.id === currentSessionId)?.modelBinding?.profileId;
-  if (!id || id === boundId || !currentSessionId) {
+  const sessionId = visibleSessionId;
+  const selectedSession = sessionsCache.find((session) => session.id === sessionId);
+  const boundId = selectedSession?.modelSelectionRequired ? '' : selectedSession?.modelBinding?.profileId;
+  if (!id || id === boundId || !sessionId || !selectedSession) {
     setModelMenuOpen(false);
     return;
   }
@@ -280,29 +280,32 @@ async function selectModelProfile(id) {
     setModelMenuOpen(false);
     return;
   }
-  const response = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(currentSessionId)}/model`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ profileId: id }),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    addError(data.error || IexaI18n.t('model.modelFailed'));
-    return;
-  }
-  const index = sessionsCache.findIndex((session) => session.id === currentSessionId);
-  if (index >= 0 && data.session) sessionsCache[index] = { ...sessionsCache[index], ...data.session };
-  setModelMenuOpen(false);
-  await refreshModelSelector();
+  if (typeof beginSessionMutation === 'function') beginSessionMutation();
+  try {
+    const response = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/model`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profileId: id }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      addError(data.error || IexaI18n.t('model.modelFailed'));
+      return;
+    }
+    const index = sessionsCache.findIndex((session) => session.id === sessionId);
+    if (index >= 0 && data.session) sessionsCache[index] = { ...sessionsCache[index], ...data.session };
+    if (visibleSessionId !== sessionId) return;
+    setModelMenuOpen(false);
+    await refreshModelSelector();
+  } finally { if (typeof endSessionMutation === 'function') endSessionMutation(); }
 }
 
-async function refreshModelSelector() {
+function paintModelSelector(data) {
   const btn = document.getElementById('modelSelector');
   const label = document.getElementById('modelSelectorLabel');
   const menu = document.getElementById('modelSelectorMenu');
   const list = document.getElementById('modelSelectorList') || menu;
   const hint = document.getElementById('modelBarHint');
-  const data = await fetchProfiles();
   if (!btn || !label || !list) return;
 
   modelSelectorProfiles = data.profiles || [];
@@ -315,32 +318,40 @@ async function refreshModelSelector() {
   }
 
   btn.disabled = false;
-  const binding = sessionsCache.find((session) => session.id === currentSessionId)?.modelBinding;
-  const active = modelSelectorProfiles.find((profile) => profile.id === binding?.profileId)
-    || modelSelectorProfiles.find((profile) => profile.id === data.activeProfileId)
-    || modelSelectorProfiles[0];
-  // activeProfileId remains the global default used only for new sessions/settings.
-  activeProfileId = data.activeProfileId || active.id;
-  label.textContent = active.name || (active.provider + '/' + active.model);
-  btn.title = IexaI18n.t('model.sessionModel', { provider: active.provider, model: active.model });
-  const routeName = active.provider === 'anthropic' ? 'Messages' : active.apiMode === 'responses' ? 'Responses' : 'Chat';
-  hint.textContent = IexaI18n.t('model.sessionMeta', { provider: active.provider, model: active.model, route: routeName });
+  const session = sessionsCache.find((item) => item.id === visibleSessionId);
+  const binding = session?.modelBinding;
+  const active = session?.modelSelectionRequired ? null :
+    modelSelectorProfiles.find((profile) => profile.id === binding?.profileId);
+  activeProfileId = data.activeProfileId || '';
+  label.textContent = active ? active.name || (active.provider + '/' + active.model) : IexaI18n.t('model.choose');
+  btn.title = active ? IexaI18n.t('model.sessionModel', { provider: active.provider, model: active.model }) : IexaI18n.t('model.choose');
+  const routeName = active?.provider === 'anthropic' ? 'Messages' : active?.apiMode === 'responses' ? 'Responses' : 'Chat';
+  hint.textContent = active ? IexaI18n.t('model.sessionMeta', { provider: active.provider, model: active.model, route: routeName }) : IexaI18n.t('model.choose');
   syncFastModeUI();
   applyThinkingLevelUI(currentThinkingLevel);
   document.dispatchEvent(new Event('token-calculator-profile-change'));
-  document.dispatchEvent(new CustomEvent('iexa:active-profile', { detail: { id: active.id, provider: active.provider } }));
+  document.dispatchEvent(new CustomEvent('iexa:active-profile', { detail: { id: active?.id || '', provider: active?.provider || '' } }));
 
   modelSelectorProfiles.forEach((p) => {
     const option = document.createElement('button');
     option.type = 'button';
-    option.className = 'model-selector-option' + (p.id === active.id ? ' is-active' : '');
+    option.className = 'model-selector-option' + (p.id === active?.id ? ' is-active' : '');
     option.dataset.id = p.id;
     option.setAttribute('role', 'option');
-    option.setAttribute('aria-selected', String(p.id === active.id));
+    option.setAttribute('aria-selected', String(p.id === active?.id));
     option.innerHTML = `<span class="model-selector-option-main"><span class="model-selector-option-title">${escapeHtml(p.name || (p.provider + '/' + p.model))}</span><span class="model-selector-option-desc">${escapeHtml(p.provider + ' · ' + p.model)}</span></span><span class="model-selector-option-check" aria-hidden="true"></span>`;
     option.addEventListener('click', () => selectModelProfile(p.id));
     list.appendChild(option);
   });
+}
+
+let modelRefreshRevision = 0;
+async function refreshModelSelector() {
+  const revision = ++modelRefreshRevision;
+  if (profilesCache.length) paintModelSelector({ profiles: profilesCache, activeProfileId });
+  const data = await fetchProfiles();
+  if (revision !== modelRefreshRevision) return;
+  paintModelSelector(data);
 }
 
 function initModelSelectorControl() {
