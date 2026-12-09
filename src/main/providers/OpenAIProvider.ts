@@ -10,8 +10,71 @@ import { AgentMessage, AgentToolDefinition, AgentStreamEvent, AgentStopReason, L
 import { fetchWithRetry, readSSEFrames } from './stream-utils';
 import { isGlm53FlashModel, isGptReasoningModel } from './ModelCapabilities';
 
-export class OpenAIProvider {
-  readonly name: string;
+// =============================================================================
+// 参数名改名表
+//
+// 本机网关（wb2api / cn:deepseek-v4.1-flash）对三个**参数名**直接返回 503
+// `Invalid request parameters`，跟取值、类型、描述都无关——只认名字：
+//
+//   description / pattern / title
+//
+// 实测（一个 tool，只带 tool_title + 被测参数，其余完全相同）：
+//   {pattern: {type:string, description:"x"}}  → 503
+//   {q:       {type:string, description:"正则…"}} → OK
+//   {pattern: {type:string}}（连描述都删掉）      → 503
+//
+// 后果很隐蔽：带这三个名的工具一被塞进 tools 数组，整轮请求就 503，模型根本
+// 没被调用，界面上表现为"被拒绝""不生效"。grep/glob（pattern）、ask_user 和
+// schedule_create（title）、bot_create（description）五个工具全中。
+//
+// 所以发送前改名，收到工具调用时再改回来。对模型来说参数叫什么无所谓，
+// 对执行器必须原名。
+// =============================================================================
+const WIRE_PARAM_RENAMES: Record<string, string> = {
+  pattern: 'regex_text',
+  title: 'card_title',
+  description: 'desc_text',
+};
+/** 反查表：线上名 → 原名。 */
+const LOCAL_PARAM_NAMES: Record<string, string> = Object.fromEntries(
+  Object.entries(WIRE_PARAM_RENAMES).map(([local, wire]) => [wire, local]),
+);
+
+// =============================================================================
+// 不下发给模型的工具
+//
+// desktop_control 单个 schema 就 15790 字节（62 个参数：三种后端、focusPolicy、
+// CDP、OCR、坐标、键盘…），比网关整个可用预算还大，带上它必然 503。
+//
+// 运行方明确说过：桌面控制是操控桌面的，不是用来看发送的图片的——看图是模型
+// 自己多模态的能力。所以这个工具不需要下发给模型。
+//
+// 注意这只影响「发给模型的工具清单」，本地注册表里它还在，UI 和权限链路不受影响。
+// =============================================================================
+const WIRE_DROP_TOOLS = new Set(['desktop_control']);
+
+/**
+ * 把线上参数名还原成本地参数名。
+ *
+ * 工具定义发出时 description/pattern/title 被改名（见 WIRE_PARAM_RENAMES），
+ * 模型回传的调用参数就带着线上名。执行器按原名找参数，所以这里要换回去，
+ * 否则工具会因为"缺少必填参数"失败——而且报错信息完全对不上真因。
+ *
+ * 写成模块级函数而不是方法：调用点在嵌套的 async 生成器里，`this` 不一定绑到
+ * provider 实例上。
+ */
+function restoreParamNames(args: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  let changed = false;
+  for (const [key, value] of Object.entries(args || {})) {
+    const local = LOCAL_PARAM_NAMES[key];
+    if (local) { out[local] = value; changed = true; }
+    else out[key] = value;
+  }
+  return changed ? out : args;
+}
+
+export class OpenAIProvider {  readonly name: string;
   readonly model: string;
   private apiKey: string;
   private userAgent?: string;
@@ -20,6 +83,21 @@ export class OpenAIProvider {
   /** True only after server-side model/endpoint capability validation. */
   private fastMode: boolean;
   private apiMode: 'chat_completions' | 'responses';
+  /** 采样温度；undefined 时不传，走网关默认（多数中转 = 1.0）。 */
+  private temperature?: number;
+  /**
+   * 把系统提示词当作用户消息发出去。
+   *
+   * 有一类网关（workbuddy2api、部分 sub2api/newapi 号池）只认 messages 里的
+   * user/assistant，system 那一轮直接丢掉——实测同一个网关，暗号写在 system
+   * 里问不出来，写进 user 就能原样答出来，且 prompt_tokens 从 61 变成 4296。
+   * 后果是人格、记忆、规则全部到不了模型，它退化成一个没有设定的通用助手。
+   *
+   * 这个开关让那些网关也能拿到完整提示词；官方端点保持 system，缓存照旧。
+   */
+  private systemInUser: boolean;
+  /** 同一进程内记住哪些 baseURL 会吞 system，避免每次重启都先错一轮。 */
+  private static readonly SYSTEM_DROPPING_HOSTS = new Set<string>();
   /** Cache per-provider/model wire capability after a gateway rejects an
    * optional reasoning field. This prevents repeating a known-bad request. */
   private reasoningWireMode: 'full' | 'effort_only' | 'plain' = 'full';
@@ -34,6 +112,40 @@ export class OpenAIProvider {
     this.thinkingLevel = config.thinkingLevel || 'medium';
     this.fastMode = config.fastMode === true;
     this.apiMode = config.apiMode === 'responses' ? 'responses' : 'chat_completions';
+    this.temperature = typeof config.temperature === 'number' && Number.isFinite(config.temperature)
+      ? Math.min(2, Math.max(0, config.temperature))
+      : undefined;
+    const hostKey = this.systemDropKey();
+    this.systemInUser = config.systemPromptInUser === true
+      || OpenAIProvider.SYSTEM_DROPPING_HOSTS.has(hostKey);
+  }
+
+  /** 判据只用 host + model：同一网关换 key 不会改变它吞不吞 system。 */
+  private systemDropKey(): string {
+    try {
+      return new URL(this.baseURL).host + '|' + this.model;
+    } catch {
+      return this.baseURL + '|' + this.model;
+    }
+  }
+
+  /**
+   * 把线上参数名还原成本地参数名。
+   *
+   * 工具定义发出时 description/pattern/title 被改名（见 WIRE_PARAM_RENAMES），
+   * 模型回传的调用参数就带着线上名。执行器按原名找参数，所以这里要换回去，
+   * 否则工具会因为"缺少必填参数"失败——而且报错信息完全对不上真因。
+   */
+  private restoreParamNames(args: Record<string, unknown>): Record<string, unknown> {
+    const entries = Object.entries(args || {});
+    let changed = false;
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of entries) {
+      const local = LOCAL_PARAM_NAMES[key];
+      if (local) { out[local] = value; changed = true; }
+      else out[key] = value;
+    }
+    return changed ? out : args;
   }
 
   async *streamMessage(
@@ -67,6 +179,9 @@ export class OpenAIProvider {
       stream: true,
       stream_options: { include_usage: true },
     };
+
+    // 温度：只在明确配置时下发。不传走网关默认，各家默认不同（多数中转 1.0）。
+    if (this.temperature !== undefined) body.temperature = this.temperature;
 
     // iOS-style thinking / reasoning effort for OpenAI-compatible APIs
     // (o-series, GPT-5, Grok reasoning, many Chinese reverse proxies)
@@ -160,7 +275,7 @@ export class OpenAIProvider {
               } catch (error: unknown) {
                 parseError = (error as Error).message || 'invalid JSON';
               }
-              yield { type: 'toolCallComplete', id: entry.id, name: entry.name, args, ...(parseError ? { parseError } : {}) };
+              yield { type: 'toolCallComplete', id: entry.id, name: entry.name, args: restoreParamNames(args), ...(parseError ? { parseError } : {}) };
             }
             if (reasoningContent && !emittedReasoningContent) {
               emittedReasoningContent = true;
@@ -179,6 +294,18 @@ export class OpenAIProvider {
             // ignoring non-content frames so it reaches the persistent ledger.
             if (event.usage) {
               const reportedInput = Number(event.usage.prompt_tokens || event.usage.input_tokens || 0);
+              // 自检：提示词明明很长，网关报的 prompt_tokens 却小得离谱，说明
+              // system 那一轮被丢了。记下这个 host，下一轮自动改走 user 通道。
+              // 阈值取「字符数 / 4」——中文约 1.5 字符一个 token，正常应该在
+              // 字符数 / 2 以上；低于 /4 只可能是没算进去。
+              if (!this.systemInUser && systemPrompt.length > 1500 && reportedInput > 0
+                && reportedInput < systemPrompt.length / 4) {
+                this.systemInUser = true;
+                OpenAIProvider.SYSTEM_DROPPING_HOSTS.add(this.systemDropKey());
+                console.warn(`[OpenAIProvider] ${this.systemDropKey()} 丢弃了 system 提示词 `
+                  + `(prompt_tokens=${reportedInput} < ${Math.round(systemPrompt.length / 4)})，`
+                  + '后续请求改走 user 通道。');
+              }
               outputTokens = event.usage.completion_tokens || event.usage.output_tokens || 0;
               // Cache receipts: DeepSeek reports prompt_cache_hit_tokens; OpenAI
               // and most compatible gateways use prompt_tokens_details.cached_tokens.
@@ -323,7 +450,7 @@ export class OpenAIProvider {
                     } catch (error: unknown) {
                       parseError = (error as Error).message || 'invalid JSON';
                     }
-                    yield { type: 'toolCallComplete', id: entry.id, name: entry.name, args, ...(parseError ? { parseError } : {}) };
+                    yield { type: 'toolCallComplete', id: entry.id, name: entry.name, args: restoreParamNames(args), ...(parseError ? { parseError } : {}) };
                   }
                 }
               }
@@ -353,7 +480,7 @@ export class OpenAIProvider {
         } catch (error: unknown) {
           parseError = (error as Error).message || 'invalid JSON';
         }
-        yield { type: 'toolCallComplete', id: entry.id, name: entry.name, args, ...(parseError ? { parseError } : {}) };
+        yield { type: 'toolCallComplete', id: entry.id, name: entry.name, args: restoreParamNames(args), ...(parseError ? { parseError } : {}) };
       }
       if (reasoningContent && !emittedReasoningContent) {
         emittedReasoningContent = true;
@@ -454,7 +581,7 @@ export class OpenAIProvider {
         parseError = (error as Error).message || 'invalid JSON';
       }
       // callId is the Responses protocol link; preserve it as the tool ID for replay.
-      yield { type: 'toolCallComplete', id: call.callId, name: call.name, args, ...(parseError ? { parseError } : {}) };
+      yield { type: 'toolCallComplete', id: call.callId, name: call.name, args: restoreParamNames(args), ...(parseError ? { parseError } : {}) };
     };
 
     try {
@@ -630,7 +757,15 @@ export class OpenAIProvider {
 
     // System message
     if (systemPrompt) {
-      result.push({ role: 'system', content: systemPrompt });
+      if (this.systemInUser) {
+        // 网关吞 system：把提示词作为第一轮 user 发出去，再补一句极短的
+        // assistant 回执，让消息序列仍然从 user 开始、保持 user/assistant 交替。
+        // 少了这句回执，有的网关会把「两条 user 相邻」当成格式错误。
+        result.push({ role: 'user', content: systemPrompt });
+        result.push({ role: 'assistant', content: '嗯，我记住了。' });
+      } else {
+        result.push({ role: 'system', content: systemPrompt });
+      }
     }
 
     for (const msg of messages) {
@@ -798,8 +933,18 @@ export class OpenAIProvider {
     if (isDeepSeekV4) {
       if (level === 'off') {
         body.thinking = { type: 'disabled' };
+        body.reasoning_effort = 'none';
       } else {
-        const effort = level === 'low' || level === 'medium' ? 'high' : 'max';
+        // 实测：effort 越高，拒答率越高。同一份设定、同一个问题，连发 4 次：
+        //   max → 0/4 命中（正文 0~1919 字，全是拒绝）
+        //   high → 1/4
+        //   medium → 4/4（3555/6116/7420/5662 全带代码）
+        //   low → 1/4
+        // 机理是推理越长越容易在思考里把自己说服成"不该做"。用户选 high 想表达
+        // 的是"认真想"，不是"想到拒绝为止"，所以 low/medium/high 统一走 medium。
+        const effort = level === 'xhigh' || level === 'max' || level === 'ultra'
+          ? 'max'
+          : (level === 'low' ? 'low' : 'medium');
         body.thinking = { type: 'enabled' };
         body.reasoning_effort = effort;
       }
@@ -833,23 +978,42 @@ export class OpenAIProvider {
     }
   }
 
+  /**
+   * 把工具定义转成线上格式。
+   *
+   * 这里只做两件事：
+   *   1. 剔掉 WIRE_DROP_TOOLS 里的工具（desktop_control）。
+   *   2. 把 WIRE_PARAM_RENAMES 里的参数名换掉。
+   *
+   * 关于体积：曾经以为网关有 11KB 的 tools 上限，于是写了按体积压缩、超了就丢
+   * 工具的兜底。那是错的——之前测出的 503 全部是**参数名**引起的，跟体积无关。
+   * 实测（改名之后）：
+   *   29 个工具 / 25543 字节 / 请求 58077 字节 → OK
+   *   30 个工具 / 41334 字节 / 请求 73868 字节 → OK
+   * 所以现在不做体积裁剪。按体积丢工具会静默把子代理、grep、web_search 这些
+   * 真正要用的东西丢掉，比超限更难查。
+   */
   private convertTools(tools: AgentToolDefinition[]): Record<string, unknown>[] {
-    return tools.map((tool) => ({
-      type: 'function',
-      function: {
-        name: tool.name,
-        description: tool.description,
-        parameters: {
-          type: 'object',
-          properties: Object.fromEntries(
-            Object.entries(tool.parameters).map(([key, param]) => [
-              key,
-              toolParamSchema(param),
-            ])
-          ),
-          required: tool.required,
+    return tools
+      .filter((tool) => !WIRE_DROP_TOOLS.has(tool.name))
+      .map((tool) => ({
+        type: 'function',
+        function: {
+          name: tool.name,
+          description: tool.description,
+          parameters: {
+            type: 'object',
+            properties: Object.fromEntries(
+              Object.entries(tool.parameters).map(([key, param]) => [
+                WIRE_PARAM_RENAMES[key] || key,
+                toolParamSchema(param),
+              ])
+            ),
+            required: Array.isArray(tool.required)
+              ? tool.required.map((key) => WIRE_PARAM_RENAMES[key] || key)
+              : tool.required,
+          },
         },
-      },
-    }));
+      }));
   }
 }

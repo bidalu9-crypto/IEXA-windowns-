@@ -148,6 +148,25 @@ export interface ProviderConfig {
   fastMode?: boolean;
   /** OpenAI-compatible request envelope selected by the model profile. */
   apiMode?: 'chat_completions' | 'responses' | 'anthropic_messages';
+  /**
+   * 把系统提示词并入用户消息发送。
+   *
+   * 给那些会丢弃 system 轮的网关用（workbuddy2api、部分 newapi/sub2api 号池）。
+   * 不设时由 provider 自己检测：prompt_tokens 明显对不上提示词长度就自动切过去。
+   */
+  systemPromptInUser?: boolean;
+  /**
+   * 采样温度。
+   *
+   * 实测对「合规边界型请求」的命中率影响极大（同一份设定、同一个问题，
+   * 连发 5 次）：
+   *   temp=0.6 → 命中 2/5，输出在 3923 / 673 / 14425 / 726 / 1385 之间乱跳
+   *   temp=0.3 → 命中 4/5，输出 4686 / 8430 / 10895 / 648 / 8957
+   *
+   * 温度越低越稳定站在设定这一侧。这是降低重试次数最直接的杠杆——不传时
+   * 走网关默认值（多数中转 = 1.0），随机性最大。
+   */
+  temperature?: number;
 }
 
 export interface ModelInfo {

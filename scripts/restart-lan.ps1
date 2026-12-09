@@ -1,10 +1,22 @@
-# Restart iExA, then prove the PIN pairing path works end to end.
-# Delay keeps the current chat turn alive long enough to answer.
-param([int]$Delay = 30)
+# Restart iExA and optionally prove the PIN pairing path works end to end.
+#
+# -Delay  : seconds to wait before stopping the old server (keeps the current
+#           chat turn alive long enough to answer a request in flight).
+# -Verify : also run the 12-step mobile pairing E2E. Off by default: it mints
+#           PINs and creates/removes test devices, so a slow gateway or a
+#           changed LAN address made a plain restart look broken.
+param(
+  [int]$Delay = 30,
+  [switch]$Verify
+)
 
 $ErrorActionPreference = 'Continue'
-$AppDir = 'D:\IEXA-windowns--main'
-$Node   = 'C:\Users\Maizi\AppData\Local\iExA\runtime\node\node.exe'
+# Derive paths from this file instead of hardcoding a drive: the app has been
+# moved between D:\ and the Desktop before, and a hardcoded root made the whole
+# script fail silently at the first Join-Path.
+$AppDir = Split-Path -Parent $PSScriptRoot
+$Node   = Join-Path $env:LOCALAPPDATA 'IEXA\runtime\node\node.exe'
+if (-not (Test-Path -LiteralPath $Node)) { $Node = 'node' }
 $Tmp    = Join-Path $AppDir 'workspace\.tmp'
 $Log    = Join-Path $Tmp 'lan-verify.log'
 New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
@@ -37,8 +49,11 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 Write-Log 'ports released'
 
-# 3. Relaunch via start.bat in its own console
-Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"$AppDir\start.bat`"" -WorkingDirectory $AppDir
+# 3. Relaunch through http-build-start.bat: it stops leftovers, rebuilds dist
+#    and then starts the server. The old target here was start.bat, which does
+#    NOT rebuild - a restart could keep serving the previous build while the
+#    source already had the fix.
+Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"$AppDir\http-build-start.bat`"" -WorkingDirectory $AppDir
 Write-Log 'launcher spawned'
 
 # 4. Wait for 443
@@ -49,6 +64,13 @@ for ($i = 0; $i -lt 120; $i++) {
 }
 if (-not $ready) { Write-Log 'FAIL 443 never came up'; exit 1 }
 Write-Log '443 listening'
+
+# Everything below is optional diagnostics. A plain restart stops here, so a
+# pairing hiccup can never make "did the server come back" read as a failure.
+if (-not $Verify) {
+  Write-Log '--- restart done (E2E skipped, use -Verify to run it) ---'
+  exit 0
+}
 
 # 5. Verify the new routes exist
 try {

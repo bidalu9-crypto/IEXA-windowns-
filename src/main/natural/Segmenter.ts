@@ -21,14 +21,12 @@ const MIN_BURST = 0;   // shorter than this reads as a fragment, so merge it
  */
 const MAX_BURST = 48;
 /**
- * Ceiling on how many bubbles one reply may become.
+ * 一轮回复不再设气泡数上限。
  *
- * Bubbles are now short (48 chars), so a long reply legitimately needs many of
- * them: the old cap of 8 merged everything back into 120-character blocks and
- * undid the point. 40 leaves room for a full answer without letting a runaway
- * monologue produce hundreds of frames.
+ * 原来是 40，超过就合并成 120 字的大块，把短句的节奏毁掉了；后来压到 12 又反过来
+ * 让整段话被硬并成几条长条。现在直接不限制：一条回复切成几条，只由句子边界、
+ * 逗号停顿和每条的字数上限决定，不再额外合批。
  */
-const MAX_BURSTS = 40;
 
 /** True when nothing visible would be left on screen. */
 const INVISIBLE_ONLY = /^[\s\u200b\u200c\u200d\u2060\ufeff]*$/;
@@ -137,15 +135,9 @@ export function segmentNaturalReply(text: string, mode: 'proactive' | 'reply' = 
     .filter((burst) => burst && !INVISIBLE_ONLY.test(burst));
   if (sized.length <= 1) return sized;
 
-  // Keep the count in a range a person could plausibly type out.
-  if (sized.length > MAX_BURSTS) {
-    const merged: string[] = [];
-    const perBucket = Math.ceil(sized.length / MAX_BURSTS);
-    for (let index = 0; index < sized.length; index += perBucket) {
-      merged.push(sized.slice(index, index + perBucket).join(''));
-    }
-    return merged.map(stripTrailingBreak).filter(Boolean);
-  }
+  // 不限制条数：她一次想说多少条就多少条。切成几条由句子和停顿自然决定，
+  // 不再按上限合并——合并会把短句粘成长句，反而整段更像一篇文章。
+  // 唯一的上限是每轮的气泡总数由模型自己写完为止。
   return sized;
 }
 

@@ -18,18 +18,32 @@ const CHARS_PER_TOKEN = 3.5;
 const BLOCK_OVERHEAD = 4;
 const ROLE_OVERHEAD = 4;
 
+/**
+ * 默认上下文窗口。
+ *
+ * 没有拿到底层 /v1/models 的 context_window 时（自建、中转站基本都这样），
+ * 以 1M 作为默认值。以前这里给的是 128K，DeepSeek 那一档也是 128K，
+ * 于是「自动」等于把可用上下文砍到 1/8，聊到中段就开始压缩、开始忘事。
+ * 真报了窗口的模型仍然以它为准（见 effectiveContextWindow 的 min 逻辑）。
+ */
+export const DEFAULT_CONTEXT_WINDOW = 1_000_000;
+
 export function contextWindowForModel(model: string, provider = ''): number {
   const id = String(model || '').toLowerCase();
   const vendor = String(provider || '').toLowerCase();
   if (/claude-(?:3|4).*opus|claude-(?:3|4).*sonnet|claude-3-7/.test(id)) return 200_000;
   if (/claude.*haiku/.test(id)) return 200_000;
+  // 新版命名是 claude-opus-4.x / claude-sonnet-4.x / claude-opus-5 这类，
+  // 上面两条正则只认 claude-3/4 前缀，会漏到 1M 兜底里去。这里补一版通用匹配。
+  if (/claude|anthropic/.test(id) || vendor === 'anthropic') return 200_000;
   if (/gpt-5[._-]?6[._-]?terra|gpt-5\.6-terra/.test(id)) return 384_000;
   if (/gpt-5|gpt-4\.1|o[1-9]/.test(id)) return 128_000;
   if (/gpt-4o|gpt-4-turbo/.test(id)) return 128_000;
   if (/gemini-(?:2\.5|2\.0|1\.5)/.test(id)) return 1_000_000;
-  if (/deepseek|qwq|qwen|r1|reasoner/.test(id) || vendor === 'deepseek') return 128_000;
+  // DeepSeek / Qwen 这类经中转站接进来时基本不报窗口，统一给 1M。
+  if (/deepseek|qwq|qwen|r1|reasoner/.test(id) || vendor === 'deepseek') return DEFAULT_CONTEXT_WINDOW;
   // Compatibility fallback only. A profile-provided /v1/models capacity always wins.
-  return 128_000;
+  return DEFAULT_CONTEXT_WINDOW;
 }
 
 /**

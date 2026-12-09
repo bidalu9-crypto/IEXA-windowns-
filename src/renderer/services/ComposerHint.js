@@ -51,7 +51,7 @@ function composerHintContextEntry() {
     const context = contextStatusBySession.get(sessionId);
     if (!context) return '';
     const used = Math.max(0, Number(context.usedTokens) || 0);
-    const windowTokens = Math.max(1, Number(context.contextWindow) || 128000);
+    const windowTokens = Math.max(1, Number(context.contextWindow) || 1000000);
     if (used <= 0) return '';
     return IexaI18n.t('hint.contextUsed', { percent: Math.min(100, Math.round((used / windowTokens) * 100)) });
   } catch { return ''; }
