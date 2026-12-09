@@ -5,7 +5,10 @@
 # iExA-WIN
 
 **把 AI 代理放进 Windows 桌面。**
+
 模型在云端，手脚在本地：读写文件、执行命令、抓网页、操作桌面，全部在你的机器上完成。
+
+**加入Telegram群组获取安装包**
 
 [![Telegram 频道](https://img.shields.io/badge/Telegram-iexa__agent-26A5E4?logo=telegram&logoColor=white)](https://t.me/iexa_agent)
 
