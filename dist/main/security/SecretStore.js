@@ -60,7 +60,7 @@ const stripBom_1 = require("../persistence/stripBom");
 const MAX_BYTES = 8 * 1024 * 1024;
 const secretField = (key) => /^(apikey|password)$/.test(key.replace(/[_-]/g, '').toLowerCase());
 const plainObject = (x) => !!x && typeof x === 'object' && !Array.isArray(x) && (Object.getPrototypeOf(x) === Object.prototype || Object.getPrototypeOf(x) === null);
-const failure = () => new Error('Protected settings unavailable or invalid; no plaintext fallback is permitted.');
+const failure = () => new Error('本地密钥库不可用或内容不合法，且不会退回明文存储。');
 /** OS-backed protection only: never generates a disk-resident encryption key. */
 let platformCodec;
 function createPlatformSecretCodec() {
@@ -161,20 +161,64 @@ function createProtectedSettingsStore(injectedCodec) {
         const getCodec = () => codec || (codec = createPlatformSecretCodec());
         let vault;
         let dirty = false;
+        /** Set when an unreadable vault was moved aside and replaced by an empty one. */
+        let recovered = false;
+        const orphaned = new Set();
+        /**
+         * A vault that exists but cannot be opened is not a reason to brick every
+         * settings read for the rest of the install's life.
+         *
+         * Windows DPAPI ciphertext is bound to the user's master key. A system
+         * restore, a profile repair, an admin password reset or a cloned user
+         * account leaves the bytes on disk and takes the key away; `Unprotect` then
+         * answers "Key not valid for use in specified state" forever. Before this,
+         * the store threw on every call, so `GET /api/profiles`, every save and
+         * every model switch failed at once and the UI reported nothing useful.
+         *
+         * The blob is renamed, never deleted - only the master key is missing, and
+         * those bytes are still the one copy someone might rescue by hand. A fresh
+         * empty vault takes its place, and the references that pointed into the old
+         * one hydrate as '' so the owner can retype the keys in the UI.
+         */
+        const quarantine = (reason) => {
+            // An injected codec is a caller-owned or test key: a failure there is a
+            // wrong-key or tampered-file case, and the store stays fail-closed without
+            // touching the filesystem. Only the platform codec (Windows DPAPI,
+            // Electron safeStorage) can be rotated out from under the file by the OS
+            // itself, so only it earns the quarantine-and-rebuild path.
+            if (injectedCodec)
+                throw failure();
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+            const dead = `${file}.vault.unreadable-${stamp}`;
+            try {
+                fs.renameSync(`${file}.vault`, dead);
+            }
+            catch { /* a fresh vault still beats a brick */ }
+            console.warn(`[secret-store] ${path.basename(file)}.vault 无法解密（${reason}）：Windows 用户密钥已变更或文件损坏。原文件已改名保留为 ${path.basename(dead)}，新建空密钥库，原先保存的密钥需要重新填写。`);
+            vault = { version: 1, id: (0, crypto_1.randomUUID)(), entries: Object.create(null) };
+            recovered = true;
+            dirty = true;
+            return vault;
+        };
         const getVault = () => {
             if (vault)
                 return vault;
             if (fs.existsSync(`${file}.vault`)) {
                 try {
                     const envelope = JSON.parse(read(`${file}.vault`));
-                    if (envelope.version !== 1 || envelope.codec !== getCodec().id || typeof envelope.data !== 'string')
+                    if (envelope.version !== 1 || typeof envelope.data !== 'string')
                         throw failure();
+                    // A codec mismatch is reported separately: it usually means the same
+                    // profile was opened by Electron (safeStorage) and by the plain Node
+                    // server (DPAPI), and the quarantine note names it that way.
+                    if (envelope.codec !== getCodec().id)
+                        throw new Error(`编解码器不一致（文件 ${envelope.codec}，本机 ${getCodec().id}）`);
                     vault = JSON.parse(getCodec().decrypt(Buffer.from(envelope.data, 'base64')).toString('utf8'));
                     if (!vault || vault.version !== 1 || typeof vault.id !== 'string' || !plainObject(vault.entries))
                         throw failure();
                 }
-                catch {
-                    throw failure();
+                catch (error) {
+                    return quarantine(error?.message || '未知原因');
                 }
             }
             else {
@@ -208,8 +252,20 @@ function createProtectedSettingsStore(injectedCodec) {
                         const prefix = `${v.id}:`;
                         const id = item.$secretRef.startsWith(prefix) ? item.$secretRef.slice(prefix.length) : '';
                         const entry = Object.hasOwn(v.entries, id) ? v.entries[id] : undefined;
-                        if (!entry || entry.scope !== fieldScope || typeof entry.value !== 'string')
-                            throw failure();
+                        if (!entry || entry.scope !== fieldScope || typeof entry.value !== 'string') {
+                            // Only a vault this process just replaced can leave references
+                            // pointing at nothing. A vault that vanished or a reference that
+                            // arrived from another file still fails closed: those are the
+                            // tampering cases, not the lost-master-key case.
+                            if (!recovered)
+                                throw failure();
+                            if (!orphaned.has(fieldScope)) {
+                                orphaned.add(fieldScope);
+                                console.warn(`[secret-store] ${path.basename(file)}: ${fieldScope} 的密钥不在新密钥库中，按空值返回，需要在界面里重新填写。`);
+                            }
+                            out[key] = '';
+                            continue;
+                        }
                         out[key] = hydrate ? entry.value : { $secretRef: item.$secretRef };
                     }
                     else {

@@ -7,6 +7,15 @@ export interface ContextStatus {
     compactThreshold: number;
     state: 'ok' | 'near-limit' | 'compacting' | 'compacted' | 'exhausted';
 }
+/**
+ * 默认上下文窗口。
+ *
+ * 没有拿到底层 /v1/models 的 context_window 时（自建、中转站基本都这样），
+ * 以 1M 作为默认值。以前这里给的是 128K，DeepSeek 那一档也是 128K，
+ * 于是「自动」等于把可用上下文砍到 1/8，聊到中段就开始压缩、开始忘事。
+ * 真报了窗口的模型仍然以它为准（见 effectiveContextWindow 的 min 逻辑）。
+ */
+export declare const DEFAULT_CONTEXT_WINDOW = 1000000;
 export declare function contextWindowForModel(model: string, provider?: string): number;
 /**
  * Start compaction before input plus a possible completion can exceed the

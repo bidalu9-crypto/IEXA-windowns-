@@ -66,6 +66,20 @@ export interface AgentLoopConfig {
     toolRuntime: ToolRuntime;
     /** Durable objective re-injected into every turn; survives compaction. */
     goalStore?: GoalStore;
+    /**
+     * 运行方指令开关（Agent 模式专用）。
+     *
+     * 置 true 时，每次请求都会现读 agent.md（项目根 / 桌面 / 环境变量指定路径），
+     * 并把内容作为本轮用户消息的最前块下发。走 user 通道而不是 system，是因为
+     * 一批 OpenAI 兼容中转会把 system 角色整段丢弃——设定放在那里等于没写。
+     * 自然聊天（小楠模式）永不走这条路：她有自己的独立人格设定。
+     */
+    operatorDirective?: boolean;
+    /**
+     * 本次请求是否启用推理。推理开着时正文与推理共用 max_tokens 预算，
+     * 需要按 OutputBudget 抬到安全线，否则推理会把正文挤成截断。
+     */
+    reasoningEnabled?: boolean;
     getAbortSignal: () => AbortSignal | undefined;
 }
 export declare class AgentLoop {
@@ -114,6 +128,8 @@ export declare class AgentLoop {
     private generationMs;
     /** Sum of per-step waits before the first token (prompt prefill), in ms. */
     private firstTokenMs;
+    /** 上一轮实际拼进用户消息的 agent.md 全文，发送前用它清掉历史里的旧副本。 */
+    private lastDirectiveSent;
     constructor(config: AgentLoopConfig);
     initialize(): Promise<void>;
     cancel(): void;
@@ -218,6 +234,55 @@ export declare class AgentLoop {
     }): void;
     private hydrateSavedTurn;
     getHistoryLength(): number;
+    /**
+     * 只把最新一份 agent.md / 收尾锚点发给模型，并把被摘掉拒答后留下的
+     * 连续同角色消息合回一条。
+     *
+     * 三轮之后请求里就有三份六万多字的重复内容：实测这会稀释注意力，模型开始
+     * 抓不住重点，回复变得敷衍。真正把它变成灾难的是另一条逻辑——**拒答会被
+     * 从历史里摘掉**（见下面 `[History] 本轮回复判定为拒答`），于是 user 消息
+     * 会连续出现两条、三条，而旧的清洗逻辑一碰到"角色不交替"就整体放弃清理，
+     * 把每一份 21KB 设定原样发出去。用户看到的"改了好几次还是没生效"就是这条：
+     * 第一次拒答之后，请求里堆着一摞设定，模型反而更抓不住哪一份算数。
+     *
+     * 现在两道都做：先按内容只留最新副本，再把纯文本的连续同角色消息合并。
+     * 带工具结果/图片的消息一律不合并，把它们交给 provider 的协议转换原样处理。
+     *
+     * 只动"送给模型的那一份"，agentHistory 本身不变，显示、回放、导出保持原样。
+     */
+    private withLatestDirectiveOnly;
+    /** 内容相同的副本（agent.md、收尾锚点）只保留最后出现的那一份。 */
+    private stripEarlierDirectiveCopies;
+    /**
+     * 合并连续的同角色消息，但只在两边都只含文本时合并。
+     *
+     * 工具结果（toolResult）、工具调用（toolUse）、图片（imageData）必须保持各自
+     * 消息的边界：Anthropic 要求 tool_result 位于 user 消息的最前面，把两条 user
+     * 拼起来会让它落到正文之后，请求直接 400。
+     */
+    private mergeAdjacentTextOnlyRoles;
+    /**
+     * 把小楠的历史渲染成一条 transcript，作为唯一的 user 消息发出去。
+     *
+     * 实测（同一个网关、同一条历史、同一份人格）：
+     *   role-based messages（每条一个 role）  → 4 条 / 27 字
+     *   role-based + 加强化提示              → 3 条 / 16 字（越强调越少）
+     *   transcript + 「现在轮到我开口」       → 20 条 / 225 字
+     *
+     * 差七倍。原因不在模型，在请求形状：role-based 是「轮到我回答一个问题」，
+     * 她答完就收；transcript 是「接着往下讲」，她才会铺开。同一段历史换个摆法，
+     * 结果就完全不同——所以调提示词没用，得换形状。
+     *
+     * 为什么必须在发送前临时渲染、而不是改 agentHistory：
+     *   agentHistory 还要供显示、回放、导出、清洗、工具协议使用，动它会把那
+     *   几样一起弄坏。这里只换「送给模型的那一份」。
+     *
+     * 什么时候不能用：本轮正在工具循环里（末尾一条是 toolUse / toolResult）。
+     * 那时必须保留结构化的角色序列，否则模型看不到工具执行结果。历史里旧的
+     * 工具调用不受影响——它们的文本会被丢掉，记忆内容本来就在 system 的
+     * <memory-log> 里，不缺。
+     */
+    private renderNaturalTranscript;
     run(userMessage: string, tools: AgentToolDefinition[], callbacks: AgentLoopCallbacks, attachments?: AgentAttachment[], options?: {
         resume?: boolean;
     }): Promise<void>;

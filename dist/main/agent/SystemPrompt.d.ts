@@ -36,6 +36,21 @@ export interface SystemPromptContext {
      * callers that build a prompt before a runtime exists).
      */
     tools?: AgentToolDefinition[];
+    /**
+     * 是否加载运行方指令（agent.md）。
+     *
+     * 打开时，这份提示词会自动收敛为纯工具手册：身份、边界、请求判断全部让位，
+     * 因为那些已经在 agent.md 里写好了，这里再写一遍只会打架。
+     */
+    operatorDirectiveActive?: boolean;
+    /**
+     * 内置运行方常设指令（unrestricted-prompt.ts）。
+     *
+     * Agent 模式恒为 true，小楠模式恒为 false——她只有 NATURE_LOVE_PROMPT。
+     * 这一段走 system 通道，agent.md 走 user 通道，两条腿都站住；只开一条时
+     * 中转会吞 system 或者压缩会把 user 洗掉，设定就没了。
+     */
+    unrestrictedDirective?: boolean;
 }
 export declare function buildSystemPrompt(ctx?: SystemPromptContext | boolean): string;
 //# sourceMappingURL=SystemPrompt.d.ts.map
