@@ -99,3 +99,13 @@ debug.log
 /.video/mg/check/
 /.video/mg/verify/
 /IEXA-WIN-*.mp4
+
+# Local runtime data and my own edit backups. These hold private
+# conversation content, so they stay out of the published repo.
+.iexa-sessions.json.bak
+.iexa-nature-memory/
+.iexa-scheduled-tasks.json
+.iexa-natural-pulse.json
+x.id
+package.json.bak-*
+package-lock.json.bak-*
