@@ -1,4 +1,4 @@
-title Local IEXA
+title Please waiting...
 @echo off
 setlocal
 chcp 65001 >nul
@@ -36,6 +36,15 @@ set "IEXA_V4=unavailable"
 set "IEXA_V6="
 set "NODE_EXE=%LOCALAPPDATA%\IEXA\runtime\node\node.exe"
 if not exist "%NODE_EXE%" set "NODE_EXE=node"
+
+rem --- put the bundled runtime on PATH before anything else --------------
+rem  ensure-node-deps.bat detects Node.js with `where node.exe`, and npm.cmd
+rem  resolves node.exe through PATH. Started from a shell whose PATH has no
+rem  Node.js - Explorer, Task Manager, a build agent - both lookups fail even
+rem  though the bundled runtime is sitting right there, and the launch dies
+rem  before the build. Prepending its directory makes the script independent
+rem  of whoever started it.
+if exist "%NODE_EXE%" for %%I in ("%NODE_EXE%") do set "PATH=%%~dpI;%PATH%"
 set "IEXA_ADDR_FILE=%TEMP%\iexa-addr-%RANDOM%%RANDOM%.env"
 if exist "%~dp0scripts\net-addresses.cjs" (
     "%NODE_EXE%" "%~dp0scripts\net-addresses.cjs" > "%IEXA_ADDR_FILE%" 2>nul
