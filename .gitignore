@@ -61,8 +61,11 @@ debug.log
 # manual run from the repo root writes these into the checkout. They are data,
 # not source: the real home is workspace/ (or IEXA_WORKSPACE).
 /.iexa-memory/
+/.iexa-nature-memory/
 /.iexa-sessions/
 /.iexa-sessions.json
+/.iexa-sessions.json.bak
+/.iexa-session-context/
 /.iexa-skills.json
 /.iexa-mobile-bridge.json
 /.iexa-mobile-bridge.json.bak
@@ -72,6 +75,16 @@ debug.log
 /.iexa-appearance.json
 /.iexa-project.json
 /.iexa-jobs.json
+/.iexa-migrations.json
+/.iexa-natural-pulse.json
+/.iexa-scheduled-tasks.json
+/.iexa-plugins/
+/.iexa-plugin-state.json
+/.iexa-traces/
+/.iexa-checkpoints/
+/.iexa-diagnostics/
+/.iexa-electron-profile/
+/.iexa-webdav.json
 /skills/
 
 # Official pinned Code OSS kernel is reproduced and hash-checked by vendor-codeoss.cjs.
