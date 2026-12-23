@@ -39,8 +39,9 @@ async function api(route, method = 'GET', data, status = 200) {
 }
 async function chat(sessionId) {
   const response = await fetch(endpoint + '/api/chat', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId, message: 'NORMAL_TASK FIXTURE-PRIVATE-KEY' }) });
-  assert.equal(response.status, 200);
-  const result = await response.text(); assert.match(result, /Fixture response/); return result;
+  const result = await response.text();
+  assert.equal(response.status, 200, result.slice(0, 400));
+  assert.match(result, /Fixture response/); return result;
 }
 test('authenticated scope API isolates projects and rejects stale writes; preview requires an existing session', async () => {
   assert.equal((await fetch(endpoint + '/api/project/scope')).status, 401);

@@ -43,4 +43,14 @@ function copyProductionDependencies(root, app) {
   }
   return count;
 }
-module.exports = { copyProductionDependencies };
+// Reuse the builder exclusions in the directory build and its verifier. Neither
+// tsc nor asset vendoring removes stale files from an existing checkout.
+const exclusions = require('../package.json').build.files
+  .filter(pattern => typeof pattern === 'string' && pattern.startsWith('!'))
+  .map(pattern => pattern.slice(1));
+function excludedFromApp(relative) {
+  const file = relative.replace(/\\/g, '/');
+  return exclusions.some(pattern => path.posix.matchesGlob(file, pattern)
+    || (pattern.endsWith('/**') && path.posix.matchesGlob(file + '/', pattern)));
+}
+module.exports = { copyProductionDependencies, excludedFromApp };

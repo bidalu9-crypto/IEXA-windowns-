@@ -4,10 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const assert = require('node:assert/strict');
-const { app, BrowserWindow, screen, dialog } = require('electron');
+const { app, BrowserWindow, screen } = require('electron');
 const root = path.resolve(__dirname, '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'iexa-window-resize-'));
-const output = process.env.IEXA_RESIZE_ARTIFACT_DIR || path.join(root, '.iexa-artifacts/ide-workbench-20261108/window-resize');
+const output = process.env.IEXA_RESIZE_ARTIFACT_DIR || path.join(root, '.iexa-artifacts/window-resize');
 fs.mkdirSync(output, { recursive: true });
 process.env.IEXA_WORKSPACE = scratch;
 process.env.IEXA_HEADLESS = '1';
@@ -56,17 +56,10 @@ app.whenReady().then(async () => {
     win.unmaximize(); await wait(() => !win.isMaximized(), 'restore'); await pause(250);
     checks.push({ name: 'maximized windows ignore manual edge resize' });
 
-    // Exercise the production close handler with a dirty IDE buffer and cancel.
-    await evaluate("window.__resizeSavedIDE=window.IexaIDE; window.IexaIDE={...window.IexaIDE,hasUnsavedChanges:()=>true,allowClose:()=>{throw Error('must not allow a cancelled close')}};true");
-    let prompts = 0; const originalDialog = dialog.showMessageBox;
-    dialog.showMessageBox = async () => { prompts++; return { response: 2 }; };
-    win.close(); await wait(() => prompts === 1, 'cancel dirty close prompt'); await pause(120);
-    assert.equal(win.isDestroyed(), false);
     assert.equal(await evaluate("fetch('/api/health').then(r=>r.status)"), 200);
     win.setBounds(base); cursor = { x: 500, y: 400 }; await evaluate("iexaDesktop.windowResize({phase:'start',edge:'e'})"); cursor.x += 60;
     await evaluate("iexaDesktop.windowResize({phase:'update'})"); await evaluate("iexaDesktop.windowResize({phase:'end'})"); assert.equal(win.getBounds().width, base.width + 60);
-    await evaluate('window.IexaIDE=window.__resizeSavedIDE;true'); dialog.showMessageBox = originalDialog;
-    checks.push({ name: 'cancelling a dirty window close preserves backend and all resize IPC', bounds: win.getBounds() });
+    checks.push({ name: 'restored window keeps a healthy backend and working resize IPC', bounds: win.getBounds() });
   } finally { screen.getCursorScreenPoint = originalCursor; }
   save({ completed: true, platform: process.platform, electron: process.versions.electron, input: 'controlled system cursor coordinates; actual production preload IPC and real BrowserWindow bounds' });
   finished = true; console.log('PASS window resize ' + checks.length + ' checks');

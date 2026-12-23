@@ -24,7 +24,7 @@ function fixture(fetchImpl) {
     handleCancelled(token) { cancelled.push({ sessionId: sandbox.currentSessionId, token }); runtimes.get(sandbox.currentSessionId).turnStopPending = false; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(functions(['recoverStoppedChatTurn', 'stopProcessing']), sandbox);
+  vm.runInContext(functions(['recoverStoppedChatTurn', 'stopProcessing', 'requestImmediateQueueHandoff']), sandbox);
   return { sandbox, runtimes, timers, cancelled, errors, calls };
 }
 const response = body => ({ ok: true, json: async () => body });
@@ -81,6 +81,138 @@ test('a still-running executor stays busy and offers retry when its recovery dea
   assert.equal(f.sandbox.stopBtn.disabled, false);
   assert.deepEqual(f.cancelled, []);
   assert.match(f.sandbox.status, /重试/);
+});
+
+test('a late status response cannot settle a replacement recovery check', async () => {
+  let resolve;
+  const f = fixture(route => route.includes('/api/cancel') ? response({ settled: false })
+    : new Promise(done => { resolve = done; }));
+  await f.sandbox.stopProcessing();
+  const first = f.timers[0]();
+  f.sandbox.recoverStoppedChatTurn('owner', 4);
+  resolve(response({ running: false }));
+  await first;
+  assert.equal(f.runtimes.get('owner').turnStopPending, true);
+  assert.equal(f.cancelled.length, 0);
+  const second = f.timers[1]();
+  resolve(response({ running: false }));
+  await second;
+  assert.equal(f.cancelled.length, 1);
+});
+
+test('failed immediate insert keeps its prompt and lets Stop retry', async () => {
+  let attempts = 0;
+  const f = fixture(async () => ++attempts === 1 ? { ok: false } : response({ settled: true }));
+  const runtime = f.runtimes.get('owner');
+  const queue = [{ id: 'insert', sessionId: 'owner' }];
+  Object.assign(f.sandbox, {
+    promptQueue: queue, suppressQueueDrain: false, followUpStatusText: () => '正在插入',
+    IexaI18n: { t: key => key }, console: { warn() {} },
+    snapshotActiveSessionRuntime() { runtime.promptQueue = f.sandbox.promptQueue; },
+  });
+  await f.sandbox.requestImmediateQueueHandoff('owner');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(runtime.turnStopPending, false);
+  assert.equal(f.sandbox.stopBtn.disabled, false);
+  assert.deepEqual(runtime.promptQueue.map(item => item.id), ['insert']);
+  await f.sandbox.stopProcessing();
+  assert.equal(attempts, 2);
+  assert.equal(f.cancelled.length, 1);
+});
+
+test('a failed End on an already parked token can be retried', async () => {
+  const f = fixture(async () => ({ ok: false }));
+  const runtime = f.runtimes.get('owner');
+  Object.assign(runtime, { pausedTurn: {}, isProcessing: false, finishedChatTurnToken: 4 });
+  await f.sandbox.stopProcessing({ hard: true });
+  assert.equal(runtime.turnStopPending, false);
+  assert.ok(runtime.pausedTurn);
+  await f.sandbox.stopProcessing({ hard: true });
+  assert.equal(f.calls.length, 2);
+});
+
+function mirroredFixture() {
+  const f = fixture(async () => response({ settled: true }));
+  const runtime = f.runtimes.get('owner');
+  Object.assign(runtime, { isProcessing: false, finishedChatTurnToken: 4 });
+  const s = f.sandbox;
+  Object.assign(s, {
+    sessionRuntimes: f.runtimes, isProcessing: false, currentTaskTimer: null, currentThinkingLevel: 'medium',
+    currentAssistantMsg: null, chatMessages: {}, addMessage: () => ({ dataset: {} }),
+    showWaitingIndicator() {}, normalizeThinkingLevel: value => value, handleSessionTitle() {},
+    setProcessing(value) { runtime.isProcessing = s.isProcessing = value; },
+    snapshotActiveSessionRuntime() { runtime.activeChatTurnToken = s.activeChatTurnToken; },
+    handleCancelled(token) { if (s.markChatTurnSettled(token)) s.setProcessing(false); },
+    handleSSEEvent(frame, token) { if (frame.startsWith('event: cancelled')) s.handleCancelled(token); },
+  });
+  vm.runInContext(functions(['beginChatTurn', 'beginMirroredTurn', 'applyMirroredStreamEvent', 'markChatTurnSettled']), s);
+  return { ...f, runtime, emit: event => s.applyMirroredStreamEvent({ sessionId: 'owner', event, data: {} }) };
+}
+
+test('a mirrored turn after local completion accepts Stop and ignores late terminal and title frames', async () => {
+  const { sandbox, runtime, emit } = mirroredFixture();
+  emit('turn_started');
+  emit('text_delta');
+  await sandbox.stopProcessing();
+  assert.equal(runtime.turnStopPending, false);
+  assert.equal(runtime.isProcessing, false);
+  assert.equal(runtime.finishedChatTurnToken, 5);
+  emit('cancelled');
+  emit('session_title');
+  assert.equal(runtime.isProcessing, false);
+  assert.equal(runtime.activeChatTurnToken, 5);
+  emit('text_delta'); // reconnect without turn_started
+  assert.equal(runtime.activeChatTurnToken, 6);
+  emit('cancelled');
+  assert.equal(runtime.isProcessing, false);
+});
+
+test('a rendering failure cannot leave a confirmed cancellation stuck on Stop', async () => {
+  const { sandbox: s, runtime, emit, calls } = mirroredFixture();
+  let drains = 0, warnings = 0;
+  Object.assign(s, {
+    window: {}, document: { createElement: () => ({}) }, visibleChatMessages: { scrollTop: 0 },
+    chatMessages: { appendChild() {} }, shouldFollowLatestMessage: () => true, scrollToBottom() {},
+    hidePausedBanner() {}, clearSteerNotes() {}, finishActiveThinkingBlock() {}, finishTaskSummary() {},
+    uiIcon: () => '', suppressQueueDrain: false, scheduleQueueDrain() { drains++; },
+    flushStreamUpdates() { throw new Error('bad delta'); },
+    finalizeAssistantMessage() { throw new Error('bad card'); },
+    console: { warn() { warnings++; } },
+  });
+  vm.runInContext(functions(['handleCancelled']), s);
+  emit('turn_started');
+  await s.stopProcessing();
+  assert.equal(calls.length, 1);
+  assert.equal(warnings, 2);
+  assert.equal(runtime.isProcessing, false);
+  assert.equal(runtime.turnStopPending, false);
+  assert.equal(s.stopBtn.disabled, false);
+  assert.equal(drains, 1);
+});
+
+test('Stop during upload aborts the local work before a chat request can be sent', async () => {
+  const { sandbox: s, runtime, calls } = mirroredFixture();
+  let uploadStarted;
+  const started = new Promise(resolve => { uploadStarted = resolve; });
+  Object.assign(s, {
+    AbortController, requireSessionModel: () => true, sessionsCache: [], window: {},
+    document: { querySelectorAll: () => [] }, MAX_ATTACH_BYTES: 1, UPLOAD_CHUNK_BYTES: 2,
+    fetch(route, { signal }) {
+      calls.push(route);
+      if (route.endsWith('/init')) return Promise.resolve(response({ uploadId: 'fixture' }));
+      uploadStarted(signal);
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+  });
+  vm.runInContext(functions(['runChatTurn', 'prepareAttachmentsForChat', 'uploadLargeAttachment']), s);
+  const turn = s.runChatTurn('hello', 'hello', [{ file: new Blob(['abc']) }]);
+  const signal = await started;
+  await s.stopProcessing();
+  assert.equal(signal.aborted, true);
+  await turn;
+  assert.equal(runtime.isProcessing, false);
+  assert.equal(runtime.turnStopPending, false);
+  assert.deepEqual(calls, ['/api/uploads/init', '/api/uploads/chunk?uploadId=fixture&offset=0']);
 });
 
 test('Stop drops late progress but still accepts cancelled tool states before the terminal turn event', () => {

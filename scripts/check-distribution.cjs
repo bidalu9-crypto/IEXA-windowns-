@@ -9,7 +9,8 @@ const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { fileHashes, sha256 } = require('../download_electron.js');
 const { root: ROOT, electronVersion } = require('./electron-config.cjs');
-const SOURCE_INPUTS = ['src/renderer', 'dist', 'resources', 'desktop-agent/publish', 'electron-entry.js', 'preload.js', 'package-lock.json'];
+const { excludedFromApp } = require('./package-production.cjs');
+const SOURCE_INPUTS = ['src/renderer', 'dist', 'resources', 'desktop-agent/publish', 'electron-entry.js', 'preload.js', 'agent.md', 'package-lock.json'];
 const APP_PREFIX = 'resources/app/';
 const exists = filename => fs.existsSync(filename);
 const json = filename => JSON.parse(fs.readFileSync(filename, 'utf8').replace(/^\uFEFF/, ''));
@@ -24,6 +25,7 @@ function compare(expected, actual, scope, report) {
 }
 
 function forbiddenArtifact(relative) {
+  if (relative.startsWith(APP_PREFIX) && excludedFromApp(relative.slice(APP_PREFIX.length))) return 'Excluded application artifact';
   if (/(?:^|\/)code[-_]?oss(?:[./_-]|$)/i.test(relative)) return 'CodeOSS resource';
   if (/(?:^|\/)vs\/(?:workbench|code)(?:\/|$)/i.test(relative) || /(?:^|\/)workbench\.(?:desktop|web)\.main\.(?:js|css)$/i.test(relative)) return 'CodeOSS workbench frontend';
   if (/(?:^|\/)(?:extension[-_]host|extensionHost(?:Process|Worker(?:Main)?|Starter|Main)?)(?:[./_-]|$)/i.test(relative)) return 'extension host';
@@ -88,7 +90,9 @@ async function verifyDistribution({ sourceRoot = ROOT, directory = path.join(ROO
       if (fs.lstatSync(source).isSymbolicLink()) throw Error(`Unexpected symlink in source input: ${input}`);
       if (fs.statSync(source).isDirectory()) {
         const sourceHashes = await fileHashes(source), expected = {}, packaged = {};
-        for (const [relative, hash] of Object.entries(sourceHashes)) expected[`${target}/${relative}`] = hash;
+        for (const [relative, hash] of Object.entries(sourceHashes)) {
+          if (!excludedFromApp(`${input}/${relative}`)) expected[`${target}/${relative}`] = hash;
+        }
         for (const [relative, hash] of Object.entries(actual)) if (relative.startsWith(target + '/')) packaged[relative] = hash;
         report.sourceFileCount += Object.keys(expected).length;
         compare(expected, packaged, 'source', report);

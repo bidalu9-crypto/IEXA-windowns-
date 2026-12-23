@@ -50,6 +50,28 @@ test('a portable build is declared with a stable artifact name', () => {
   assert.ok(pkg.build.nsis.artifactName.includes('Setup'));
 });
 
+test('desktop builds exclude stale editor and Git outputs while keeping shared modules', () => {
+  const { excludedFromApp } = require('../scripts/package-production.cjs');
+  const lock = require('../package-lock.json').packages;
+  assert.deepEqual(lock[''].dependencies, pkg.dependencies);
+  assert.equal(pkg.dependencies['monaco-editor'], undefined);
+  assert.equal(lock['node_modules/monaco-editor'], undefined);
+  assert.doesNotMatch(pkg.build.asarUnpack.join('\n'), /formatters|language-services/);
+  for (const file of [
+    'dist/main/ide', 'dist/main/ide/FileWorkspace.js', 'dist/main/git/GitService.d.ts.map',
+    'dist\\main\\api\\GitRoutes.js', 'resources/ide-host.cjs', 'resources/formatters/manifest.json',
+    'resources/language-services/pyright/dist/server.js', 'src/renderer/services/IDEWorkspace.js',
+    'src/renderer/components/IDEChanges.css', 'src/renderer/vendor/monaco/vs/loader.js',
+    'src/renderer/vendor/monaco-LICENSE', 'node_modules/monaco-editor/package.json',
+  ]) assert.ok(excludedFromApp(file), file);
+  for (const file of [
+    'dist/main/agent/AgentLoop.js', 'dist/main/terminals/TerminalManager.js', 'resources/pet-preload.js',
+    'src/renderer/services/ProjectFileIcons.js', 'src/renderer/vendor/file-icons/git.svg',
+    'src/renderer/services/FilesPanel.js', 'src/renderer/services/TerminalPanel.js',
+    'src/renderer/vendor/github.min.css', 'node_modules/node-pty/package.json',
+  ]) assert.equal(excludedFromApp(file), false, file);
+});
+
 test('the packaged payload still carries the desktop agent and native modules', () => {
   const unpacked = pkg.build.asarUnpack.join('\n');
   assert.match(unpacked, /desktop-agent\/publish/, 'the UIA agent cannot live inside an asar');

@@ -41,8 +41,9 @@ test('real HTTP cancellation during stalled initialize retains the fence, then c
   const entered = new Promise(resolve => enteredResolve = resolve), gate = new Promise(resolve => release = resolve);
   AgentRuntime.prototype.initialize = async function () { if (++calls === 1) { enteredResolve(); await gate; } return original.call(this); };
   try {
-    const { session } = await api('/api/sessions', 'POST', {}), pending = chat(session.id, 'OLD_PREPARATION_REQUEST');
-    await entered;
+    const { session } = await api('/api/sessions', 'POST', { profileId: 'stop-endpoint' });
+    const pending = chat(session.id, 'OLD_PREPARATION_REQUEST');
+    await Promise.race([entered, pending.then(reply => assert.fail(`Chat ended before initialization: HTTP ${reply.status} ${reply.text}`))]);
     const preparing = await api('/api/agent/state?sessionId=' + session.id);
     assert.equal(preparing.running, true); assert.equal(preparing.state.status, 'idle', 'runtime has not entered run yet; HTTP fence is the authority');
     const started = Date.now(), cancel = await api('/api/cancel?sessionId=' + session.id, 'POST', {});

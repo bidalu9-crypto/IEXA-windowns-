@@ -99,7 +99,10 @@ test('real browser: a paused turn shows a banner that resumes the same stream', 
   // Nothing is paused before the turn starts.
   assert.equal(await evaluate("document.getElementById('pausedBanner').hidden"), true);
 
-  await evaluate("chatInput.value='a long job'; void sendMessage(); true");
+  await wait('sessionsCache.some(s => s.id === currentSessionId)');
+  await evaluate(`Object.assign(sessionsCache.find(s => s.id === currentSessionId), {
+    modelSelectionRequired: false, modelBinding: { profileId: 'pause-fixture' }
+  }); chatInput.value='a long job'; void sendMessage(); true`);
   await wait("isProcessing === true && typeof window.__pushChat === 'function'");
 
   // Explicit pause parks the turn; the Stop button now cancels immediately.
@@ -109,8 +112,7 @@ test('real browser: a paused turn shows a banner that resumes the same stream', 
 
   await evaluate("window.__pushChat('event: paused\\ndata: {}\\n\\n'); true");
   await wait("document.getElementById('pausedBanner').hidden === false");
-  // The composer glides from the landing position on the first message; measure
-  // only once both that FLIP and the banner's entrance have settled.
+  // Measure after the banner has settled above the docked composer.
   await wait("document.querySelector('.chat-input-area').getAnimations().length === 0 && document.getElementById('pausedBanner').getAnimations().length === 0");
 
   const banner = await evaluate(`(() => {

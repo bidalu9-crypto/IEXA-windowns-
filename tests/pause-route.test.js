@@ -1,7 +1,6 @@
 'use strict';
-// One real turn through the real server: pausing mid-stream must park the turn
-// (no done, no cancel, response still open) and resuming must continue the same
-// turn with a second model call, then persist a single finished answer.
+// A pause ends the stream and persists the partial reply. Continuing the
+// turn makes a second model call and saves one finished answer.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
@@ -79,8 +78,8 @@ async function api(route, method = 'GET', data) {
   return body;
 }
 
-test('pause ends the turn on disk and continueTurn resumes it', async () => {
-  const { session } = await api('/api/sessions', 'POST', {});
+test('pause ends the turn on disk and continueTurn resumes it', { timeout: 30000 }, async () => {
+  const { session } = await api('/api/sessions', 'POST', { profileId: 'pause-profile' });
 
   const chat = fetch(endpoint + '/api/chat', {
     method: 'POST',

@@ -84,6 +84,7 @@ test('real browser: the hint rotates and the composer mists near the limit', { s
   await cdp('Emulation.setEmulatedMedia', {
     features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
   });
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1266, height: 802, deviceScaleFactor: 1.5, mobile: false });
   await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/#login=${code}` });
   await wait("!!window.IexaComposerHint && typeof currentSessionId !== 'undefined' && currentSessionId");
 
@@ -164,7 +165,7 @@ test('real browser: the hint rotates and the composer mists near the limit', { s
 
   // ---- shortcut tips replace the static hints while a turn runs ------------
   const idleEntries = await evaluate('composerHintEntries()');
-  assert.ok(idleEntries.includes('有问题，随便问'), 'an idle composer keeps the plain invitation');
+  assert.ok(idleEntries.includes('在此输入内容'), 'an idle composer keeps the plain invitation');
   assert.ok(!idleEntries.some((entry) => entry.includes('Ctrl+K')), 'and shows no shortcuts');
 
   await evaluate('setProcessing(true); true');
@@ -173,7 +174,7 @@ test('real browser: the hint rotates and the composer mists near the limit', { s
   assert.ok(busyEntries.some((entry) => /^Ctrl\+Shift\+Enter 本条改为(排队|立即插入)$/.test(entry)),
     'and the follow-up modifier, in the setting\'s own words');
   assert.ok(busyEntries.includes('Esc 停止当前任务'), 'and how to stop');
-  assert.ok(!busyEntries.includes('有问题，随便问'), 'the invitation is replaced, not appended');
+  assert.ok(!busyEntries.includes('在此输入内容'), 'the invitation is replaced, not appended');
   await wait(`Array.from(document.querySelectorAll('#composerHint .composer-hint-line')).some((line) => /Ctrl\\+|Esc /.test(line.textContent))`);
   // The live reading joins the rotation only while a turn runs.
   await evaluate("handleContextStatus({ contextWindow: 200000, usedTokens: 152000, compactThreshold: 160000, state: 'ok' }); true");
@@ -181,12 +182,12 @@ test('real browser: the hint rotates and the composer mists near the limit', { s
 
   await evaluate('setProcessing(false); true');
   const restoredEntries = await evaluate('composerHintEntries()');
-  assert.ok(restoredEntries.includes('有问题，随便问'), 'the invitation comes back when the turn ends');
+  assert.ok(restoredEntries.includes('在此输入内容'), 'the invitation comes back when the turn ends');
   assert.ok(!restoredEntries.some((entry) => entry.includes('Ctrl+K')), 'and the shortcuts leave');
 
   // ---- idle is one static line, not a rotation ----------------------------
   await evaluate("setProcessing(false); true");
-  assert.deepEqual(await evaluate("composerHintEntries()"), ['有问题，随便问'],
+  assert.deepEqual(await evaluate("composerHintEntries()"), ['在此输入内容'],
     'an idle composer shows the invitation only');
   const idleLine = await evaluate("document.querySelector('#composerHint .composer-hint-line.is-current').textContent");
   await new Promise((resolve) => setTimeout(resolve, 2600));
@@ -195,7 +196,7 @@ test('real browser: the hint rotates and the composer mists near the limit', { s
 
   // A turn in another conversation is not this composer's business.
   await evaluate("runtimeForSession('another-conversation').isProcessing = true; window.IexaComposerHint.refresh(); true");
-  assert.deepEqual(await evaluate("composerHintEntries()"), ['有问题，随便问'],
+  assert.deepEqual(await evaluate("composerHintEntries()"), ['在此输入内容'],
     'a background turn must not flip the visible tips');
   // The swap in and out of a background session happens on every SSE event.
   // Replaying it must not repaint (or animate) the visible line.

@@ -1,6 +1,6 @@
 'use strict';
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http'), net = require('node:net'), os = require('node:os');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const assert = require('node:assert/strict');
 const { createSupervisor, processTable } = require('./acceptance-supervisor.cjs');
@@ -38,15 +38,8 @@ async function createHarness(options = {}) {
     if (!source) report.packageManifestSha256 = sha(fs.readFileSync(path.join(packageRoot, 'build-manifest.json')));
     await supervisor.begin();
     const project = path.join(fixture, 'project'); fs.mkdirSync(project, { recursive: true });
-    fs.writeFileSync(path.join(project, 'index.html'), '<!doctype html><title>iExA component project</title><h1>COMPONENT_PREVIEW_RECEIPT</h1><input aria-label="Preview input"><button>Preview submit</button>');
-    fs.writeFileSync(path.join(project, 'example.js'), "console.log('COMPONENT_NODE_RUN');\n");
     fs.writeFileSync(path.join(project, 'note.txt'), 'COMPONENT_FILE_ORIGINAL\n');
     options.prepareProject?.(project);
-    execFileSync('git', ['init', '-q'], { cwd: project, windowsHide: true, timeout: 10000 });
-    execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: project, windowsHide: true, timeout: 10000 });
-    execFileSync('git', ['add', '.'], { cwd: project, windowsHide: true, timeout: 10000 });
-    execFileSync('git', ['-c', 'user.name=iExA Component Fixture', '-c', 'user.email=fixture@localhost', 'commit', '-qm', 'Component fixture baseline'], { cwd: project, windowsHide: true, timeout: 10000 });
-    fs.appendFileSync(path.join(project, 'note.txt'), 'COMPONENT_GIT_WORKTREE_CHANGE\n');
     const sid = 'component-' + runId, now = Date.now();
     fs.mkdirSync(path.join(workspace, '.iexa-sessions'), { recursive: true });
     fs.writeFileSync(path.join(workspace, '.iexa-sessions', sid + '.json'), JSON.stringify([{ role: 'user', content: '桌面组件验收历史', timestamp: now - 2 }, { role: 'assistant', content: 'COMPONENT_HISTORY_READY\n\n```js\nconst component = true;\n```', timestamp: now - 1 }]));
@@ -250,9 +243,13 @@ async function createHarness(options = {}) {
     report.coverage[name] = elements; fs.writeFileSync(path.join(out, 'inventory-' + name + '.json'), JSON.stringify(elements, null, 2)); save(); return elements;
   }
   async function nav(view) {
-    const nested = !['chat','bots','skills','scheduled'].includes(view);
-    if (nested && !await read("document.querySelector('#sidebarMore').open")) await selectorAction('click', '#sidebarMore > summary');
-    await selectorAction('click', `.nav-btn[data-view="${view}"]`);
+    const link = `[data-sidebar-view="${view}"]`;
+    const menu = await read(`document.querySelector(${JSON.stringify(link)})?.closest('.sidebar-popover')?.id`);
+    if (menu && await read(`document.getElementById(${JSON.stringify(menu + 'Toggle')}).getAttribute('aria-expanded') !== 'true'`)) {
+      await selectorAction('click', '#' + menu + 'Toggle');
+    }
+    const selector = await read(`!!document.querySelector(${JSON.stringify(link)})`) ? link : `.nav-btn[data-view="${view}"]`;
+    await selectorAction('click', selector);
     await until(() => read(`document.querySelector('#view-${view}')?.classList.contains('active') || (document.querySelector('.nav-btn.active')?.dataset.view===${JSON.stringify(view)} && document.querySelector('#view-${view}')?.getBoundingClientRect().height>0)`), 'Actual iExA navigation ' + view);
     await pause(120);
   }

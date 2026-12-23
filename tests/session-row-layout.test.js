@@ -161,15 +161,17 @@ test('real browser: session rows keep one width and ellipsise long titles', { sk
     };
   })()`);
 
-  for (const width of [300, 240]) {
-    await evaluate(`document.getElementById('sidebar').style.width = '${width}px'`);
+  for (const width of [420, 315]) {
+    await evaluate(`IexaPanelWidths.set(${width})`);
+    assert.equal(await evaluate("document.getElementById('sidebar').offsetWidth"), width);
     await new Promise(resolve => setTimeout(resolve, 400));
     const shot = await measure();
     const context = `sidebar ${width}px`;
 
     // 1. Every row is exactly as wide as the list's content box.
     for (const row of shot.rows) {
-      assert.ok(Math.abs(row.width - shot.list.client) <= 1, `${context}: row "${row.text.slice(0, 6)}" is ${row.width}px inside a ${shot.list.client}px list`);
+      // Both DOMRects include workbench zoom. clientWidth is in unscaled CSS pixels.
+      assert.ok(Math.abs(row.width - shot.list.width) <= 1, `${context}: row "${row.text.slice(0, 6)}" is ${row.width}px inside a ${shot.list.width}px list`);
       assert.ok(row.right <= shot.list.right + 1, `${context}: row "${row.text.slice(0, 6)}" is clipped by the list`);
       assert.ok(row.left >= shot.list.left - 1, `${context}: row starts before the list`);
     }
@@ -228,7 +230,7 @@ test('real browser: session rows keep one width and ellipsise long titles', { sk
       focused: document.activeElement === el.querySelector('.session-menu-item'),
     };
   })()`);
-  assert.deepEqual(menu.labels, ['锁定会话', '重命名', '置顶会话', '存档会话', '无分类', '删除会话']);
+  assert.deepEqual(menu.labels, ['锁定会话', '重命名', '置顶会话', '存档会话', '移出项目', '无分类', '删除会话']);
   assert.equal(menu.role, 'menu');
   assert.equal(menu.expanded, 'true');
   assert.equal(menu.inside, true, 'the menu stays inside the viewport');
@@ -243,6 +245,7 @@ test('real browser: session rows keep one width and ellipsise long titles', { sk
   await wait("document.querySelector('.session-item').dataset.id === 'sess_2' && !!document.querySelector('.session-item.pinned .session-pin-badge svg')", 'pin badge and ordering');
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.session-item.pinned')).backgroundColor !== getComputedStyle(document.querySelector('.session-item:not(.pinned):not(.active)')).backgroundColor"), true);
   // Exercise the shared send path before any upload or model response completes.
+  await require('./helpers/streaming-turn')(evaluate);
   await evaluate(`window.__prepare = prepareAttachmentsForChat;
     prepareAttachmentsForChat = () => new Promise(() => {});
     void runChatTurn('ordering test', 'ordering test', [], {});

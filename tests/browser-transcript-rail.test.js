@@ -66,7 +66,7 @@ test('real browser: a restored chain keeps its task bar and stays folded', { ski
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
   await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/#login=${code}` });
   await wait("typeof SafeMarkdown !== 'undefined' && document.body.dataset.mobileClient === 'desktop'");
-  await wait("currentSessionId && document.getElementById('shellAddProject')");
+  await wait("currentSessionId && document.getElementById('shellNewCategory')");
 
   const root = fs.realpathSync.native(process.env.IEXA_WORKSPACE);
   const histDir = path.join(root, '.iexa-sessions');
@@ -196,5 +196,8 @@ test('real browser: a restored chain keeps its task bar and stays folded', { ski
   assert.equal(unfolded.hidden, 0);
   assert.equal(unfolded.bar, true, 'the line stays as the way back');
   assert.equal(unfolded.firstRowVisible, true, 'expanding the turn must show the rails it folded');
+  await wait(`Array.from(document.querySelectorAll('.tool-steps > .task-summary')).every(bar => bar.offsetHeight > 0)`);
+  await evaluate(`document.querySelector('.tool-steps.is-collapsed > .task-summary').click()`);
+  await wait(`Array.from(document.querySelectorAll('.tool-steps > .tool-block')).every(row => row.offsetHeight > 0)`);
   assert.equal(exceptions.length, 0, JSON.stringify(exceptions[0] || {}));
 });

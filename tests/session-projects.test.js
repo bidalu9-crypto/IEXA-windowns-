@@ -50,22 +50,31 @@ test('projects own multiple conversations and pin metadata persists', async () =
   const opened = await request(`/api/sessions/${a2.id}`);
   assert.equal(opened.status, 200); assert.ok(Array.isArray(opened.data.messages));
   const activated = await request(`/api/sessions/${a2.id}/activate`, 'POST', {});
-  assert.equal(activated.status, 200); assert.equal(activated.data.project.root, a1.projectRoot);
-  assert.equal((await request('/api/project')).data.root, a1.projectRoot);
+  assert.equal(activated.status, 200);
+  // 切会话不改侧栏项目：项目范围属于文件面板，不属于对话。
+  assert.equal(activated.data.project.root, fs.realpathSync.native(projectB));
+  assert.equal((await request('/api/project')).data.root, fs.realpathSync.native(projectB));
   assert.equal((await request('/api/sessions')).data.activeSessionId, a2.id);
 });
 
-test('legacy session metadata migrates to the current project without losing fields', async () => {
+test('opening a project never rewrites session ownership', async () => {
   const projectRoot = fs.realpathSync.native(projectA);
   await request('/api/project', 'POST', { root: projectRoot });
   const legacy = { id: 'sess_legacy', title: '旧对话', created: 1, updated: 2, messageCount: 0 };
-  fs.writeFileSync(path.join(process.env.IEXA_WORKSPACE, '.iexa-sessions.json'), JSON.stringify({ sessions: [legacy], activeSessionId: legacy.id }));
+  const file = path.join(process.env.IEXA_WORKSPACE, '.iexa-sessions.json');
+  fs.writeFileSync(file, JSON.stringify({ sessions: [legacy], activeSessionId: legacy.id }));
+  // 先开一个项目，再开另一个，再开回来：会话归属一次都不能被改写。
+  await request('/api/project', 'POST', { root: projectB });
+  await request('/api/project', 'POST', { root: projectRoot });
   const data = (await request('/api/sessions')).data;
-  assert.equal(data.sessions[0].projectRoot, projectRoot);
-  assert.equal(data.sessions[0].projectName, 'project-a');
-  assert.equal(data.sessions[0].pinned, false);
-  const stored = JSON.parse(fs.readFileSync(path.join(process.env.IEXA_WORKSPACE, '.iexa-sessions.json'), 'utf8'));
-  assert.equal(stored.sessions[0].projectRoot, projectRoot);
+  const row = data.sessions.find(session => session.id === 'sess_legacy');
+  assert.equal(row.projectRoot, '');
+  assert.equal(row.projectName, undefined);
+  assert.equal(row.pinned, false);
+  const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(stored.sessions[0].projectRoot, '');
+  assert.equal(stored.sessions[0].projectName, undefined);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(process.env.IEXA_WORKSPACE, '.iexa-project.json'), 'utf8')).root, projectRoot);
 });
 
 test('standalone trustLoopback mode removes login only for real non-TLS loopback requests', async () => {

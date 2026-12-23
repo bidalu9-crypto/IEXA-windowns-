@@ -87,7 +87,7 @@ test('real browser: a checkpoint is marked in the live turn and after a reload',
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
   await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/#login=${code}` });
   await wait("typeof SafeMarkdown !== 'undefined' && document.body.dataset.mobileClient === 'desktop'");
-  await wait("currentSessionId && document.getElementById('shellAddProject')");
+  await wait("currentSessionId && document.getElementById('shellNewCategory')");
 
   // Seed the fixture only after the server has written its store file.
   fs.mkdirSync(histDir, { recursive: true });

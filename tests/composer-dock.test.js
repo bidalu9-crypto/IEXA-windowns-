@@ -50,6 +50,24 @@ test('the task dock starts collapsed, counts statuses, and opens on demand', () 
   }
 });
 
+test('a stream closing on reload is not a manual plan dismissal', () => {
+  const { dom, w } = fixture();
+  try {
+    const items = [{ content: '恢复任务', status: 'in_progress' }];
+    w.IexaPlanDock.setTodos('s1', items);
+    w.IexaPlanDock.finish('s1');
+    assert.equal(w.document.getElementById('planDock').hidden, true);
+    w.IexaPlanDock.reset();
+    w.IexaPlanDock.setTodos('s1', items, { live: true });
+    assert.equal(w.document.getElementById('planDock').hidden, false);
+    w.document.querySelector('#planDock .dock-dismiss').click();
+    w.IexaPlanDock.finish('s1');
+    w.IexaPlanDock.reset();
+    w.IexaPlanDock.setTodos('s1', items, { live: true });
+    assert.equal(w.document.getElementById('planDock').hidden, true);
+  } finally { dom.window.close(); }
+});
+
 test('dismissing the plan hides it until a new plan arrives', () => {
   const { dom, w } = fixture();
   try {

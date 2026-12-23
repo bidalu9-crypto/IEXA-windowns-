@@ -83,10 +83,13 @@ test('real browser: session search filters while typing and never clips its ring
 
   await cdp('Runtime.enable');
   await cdp('Page.enable');
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 780, deviceScaleFactor: 1, mobile: false });
   await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/#login=${code}` });
   await wait("document.querySelectorAll('.session-item').length === 3");
 
   // 1. Typing alone must produce results; no Enter.
+  await evaluate("document.getElementById('sidebarSearchToggle').click()");
+  await wait("document.getElementById('searchInput') === document.activeElement");
   await evaluate(`(() => {
     const input = document.getElementById('searchInput');
     input.focus();
@@ -121,7 +124,8 @@ test('real browser: session search filters while typing and never clips its ring
 
   // 4. The focus ring stays inside the clip box on both sides. Focus through a
   //    real click, because :focus-visible only matches for user interaction.
-  const center = await evaluate("(() => { const r = document.getElementById('searchInput').getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()");
+  const center = await evaluate("(() => { const r = document.getElementById('searchInput').getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), hit: document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.id }; })()");
+  assert.equal(center.hit, 'searchInput', JSON.stringify(center));
   for (const type of ['mousePressed', 'mouseReleased']) {
     await cdp('Input.dispatchMouseEvent', { type, x: center.x, y: center.y, button: 'left', clickCount: 1 });
   }

@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { deflateSync } = require('node:zlib');
+const { workspaceDialogs } = require('../helpers/workspace-dialogs.cjs');
 
 function pngFixture() {
   const crc32 = bytes => {
@@ -56,9 +57,11 @@ async function runOverlays(h) {
   const visible = selector => read(`(()=>{const e=document.querySelector(${q(selector)});if(!e||e.closest('[hidden]'))return false;const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>1&&r.height>1&&s.display!=='none'&&s.visibility!=='hidden'})()`);
   const shown = selector => h.until(() => visible(selector), 'Overlay control visible: ' + selector);
   const gone = selector => h.until(async () => !await visible(selector), 'Overlay closed: ' + selector);
+  const dialogs = workspaceDialogs(h);
   async function recover() {
     if (await visible('#imagePreviewClose')) await click('#imagePreviewClose');
     if (await visible('#htmlPreviewClose')) await click('#htmlPreviewClose');
+    await dialogs.closeProject();
     if (await visible('#commandPaletteInput')) await key('#commandPaletteInput', 'ESC');
     if (await visible('dialog.iexa-app-dialog[open] .iexa-app-dialog-actions button:not(.btn-primary)')) await click('dialog.iexa-app-dialog[open] .iexa-app-dialog-actions button:not(.btn-primary)');
   }
@@ -119,10 +122,11 @@ async function runOverlays(h) {
   if (attachmentDraftBefore !== undefined && await visible('#chatInput')) await type('#chatInput', attachmentDraftBefore);
   await h.check('Overlay / HTML preview viewport, reload and actual live refresh', async () => {
     await conversation();
-    await click('[data-workbench-view="files"]'); await shown('#filesList');
+    await dialogs.openProject(); await shown('#filesList');
     await click('#filesRefreshBtn');
     const file = '#filesList [data-path=' + q(htmlName) + ']';
     await shown(file); await click(file); await shown('#htmlPreviewOverlay');
+    await gone('#projectDialog[open]');
     const initial = await committedFrame();
     assert.ok(initial.sandbox.includes('allow-scripts') && !initial.sandbox.includes('allow-same-origin'), 'Actual preview keeps an opaque sandbox');
     await htmlReceipt(initial, 'COMPONENT_HTML_OVERLAY_INITIAL_' + token);

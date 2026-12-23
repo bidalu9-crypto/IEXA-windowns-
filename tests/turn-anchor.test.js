@@ -35,7 +35,7 @@ test('sending pins the prompt, and the anchor helpers are declared before use', 
 
 test('the room comes from container padding, measured off the prompt itself', () => {
   const body = bodyOf('anchorTurnAtTop');
-  assert.match(body, /const room = box\.height - 16 - rect\.height - 24/, 'room is measured');
+  assert.match(body, /const room = \(box\.height - rect\.height\) \/ scale - 16 - 24/, 'room is measured in layout pixels');
   assert.match(body, /if \(room < 80\) return;/, 'a prompt that fills the viewport is not pinned');
   assert.match(body, /container\.style\.paddingBottom = \(base \+ room\) \+ 'px'/, 'padding lends the room');
   assert.match(body, /container\.scrollTop = Math\.max\(0, top - 16\)/, 'the prompt lands at the top');
@@ -48,7 +48,7 @@ test('the room comes from container padding, measured off the prompt itself', ()
   // from its top double-counts the prompt and hands back a slice of the room on
   // the very first frame.
   const below = bodyOf('turnAnchorContentBelow');
-  assert.match(below, /return last\.getBoundingClientRect\(\)\.bottom - prompt\.bottom;/, 'measured from the prompt bottom');
+  assert.match(below, /return \(last\.getBoundingClientRect\(\)\.bottom - prompt\.bottom\) \/ \(container\.currentCSSZoom \|\| 1\);/, 'prompt-relative height uses layout pixels');
 });
 
 test('the room is given back without ever writing scrollTop', () => {

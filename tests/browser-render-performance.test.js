@@ -72,7 +72,7 @@ test('real browser: history renders in frames, skips needless rebuilds and keeps
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
   await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/#login=${code}` });
   await wait("typeof SafeMarkdown !== 'undefined' && document.body.dataset.mobileClient === 'desktop'");
-  await wait("currentSessionId && document.getElementById('shellAddProject')");
+  await wait("currentSessionId && document.getElementById('shellNewCategory')");
 
   const root = fs.realpathSync.native(process.env.IEXA_WORKSPACE);
   const histDir = path.join(root, '.iexa-sessions');

@@ -85,6 +85,8 @@ test('real browser: balance chip reports, expands and hides when unsupported', {
     assert.equal(created.status, 200, JSON.stringify(created.body));
   }
   await api('/api/profiles', 'PUT', { activeProfileId: 'balance-on' });
+  // Balance follows the model bound to the visible conversation.
+  assert.equal((await api('/api/sessions', 'POST', { profileId: 'balance-on' })).status, 200);
 
   const code = backend.getServerCredentials(server).loginCode;
 
@@ -173,8 +175,17 @@ test('real browser: balance chip reports, expands and hides when unsupported', {
   await evaluate("document.querySelector('#balancePopover .balance-refresh').click(); true");
   await wait("document.getElementById('balanceChip').dataset.state === 'low'");
   assert.equal(await evaluate("document.getElementById('balanceValue').textContent"), '$0.50');
+  await wait("document.getElementById('balanceChip').getAnimations().length === 0");
   const lowColor = await evaluate("getComputedStyle(document.getElementById('balanceChip')).color");
-  assert.match(lowColor, /196, 138, 26/, 'low balance uses the warning tone');
+  const warning = await evaluate(`(() => {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--warning)';
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  })()`);
+  assert.equal(lowColor, warning, 'low balance uses the current theme warning tone');
   assert.match(await evaluate("document.getElementById('balancePopover').textContent.replace(/\\s+/g, ' ').trim()"), /总额\$20\.00/);
 
   // Switching this conversation to a gateway with no balance route hides the

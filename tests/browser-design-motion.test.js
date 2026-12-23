@@ -127,7 +127,7 @@ test('real browser: surface scale and motion behave once, and stop on request', 
     return { name: style.animationName, duration: style.animationDuration, translate: style.translate };
   })()`);
   assert.equal(view.name, 'ds-view-settle');
-  assert.equal(view.duration, '0.18s');
+  assert.equal(view.duration, '0.36s');
 
   await wait("document.querySelectorAll('#skillList .skill-card').length === 5", 'five cards');
   const cards = await evaluate(`(() => {

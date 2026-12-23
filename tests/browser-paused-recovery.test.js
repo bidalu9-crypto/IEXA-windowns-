@@ -103,6 +103,9 @@ test('real browser: a parked turn resumes in place and ends locally', { skip: !b
   assert.equal(before.parked, 1, 'it is marked as parked so 继续 can revive it');
 
   await evaluate(String.raw`(() => {
+    Object.assign(sessionsCache.find(s => s.id === currentSessionId), {
+      modelSelectionRequired: false, modelBinding: { profileId: 'pause-fixture' },
+    });
     window.__realFetch = window.fetch;
     window.__chatBody = null;
     window.fetch = async (input, init) => {

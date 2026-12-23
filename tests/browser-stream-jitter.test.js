@@ -85,6 +85,7 @@ test('real browser: the pinned prompt does not move while the reply streams', { 
   }
   await new Promise((resolve) => setTimeout(resolve, 600));
 
+  await require('./helpers/streaming-turn')(evaluate);
   await evaluate(`(() => {
     chatInput.value = '查一下广东油价';
     chatInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -100,7 +101,8 @@ test('real browser: the pinned prompt does not move while the reply streams', { 
     let reply = container.querySelector('.message.assistant.is-streaming');
     if (!reply) reply = addMessage('assistant', '', undefined, { streaming: true });
     const body = reply.querySelector('.message-content');
-    const token = '流式输出的一段文字，用来模拟 token 逐个到达的过程。';
+    // Smaller chunks leave at least twenty samples at the default 125% zoom.
+    const token = '流式输出的一段文字，用来模拟逐字到达。';
     const frames = [];
     let released = false;
     for (let step = 0; step < 90; step += 1) {

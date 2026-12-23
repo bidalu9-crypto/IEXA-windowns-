@@ -35,7 +35,7 @@ test('motion can still change when browser storage is unavailable',t=>{
  const w=fixture(t);w.eval(appearance);Object.defineProperty(w,'localStorage',{get(){throw new Error('storage unavailable');}});
  assert.doesNotThrow(()=>w.applyMotionMode('reduced'));assert.equal(w.getMotionMode(),'reduced');
 });
-test('actual server normalizer preserves known modes and migrates old preferences to system',()=>{
+test('actual server normalizer preserves known motion modes and validates tool collapse settings',()=>{
  const source=fs.readFileSync(path.join(root,'src/main/appearance/AppearanceSchema.ts'),'utf8').replace(/\r\n/g,'\n').replace(/^export\s+/gm,'');
  const code=ts.transpile(source+'\n globalThis.normalize = normalizeAppearance;', {target:ts.ScriptTarget.ES2022});const c={};vm.runInNewContext(code,c);
  for(const motion of ['system','full','reduced'])assert.equal(c.normalize({motion}).motion,motion);
@@ -62,6 +62,8 @@ test('consecutive tool groups collapse only when enabled and report calls, error
 test('actual server normalizer rejects invalid values',()=>{
  const source=fs.readFileSync(path.join(root,'src/main/appearance/AppearanceSchema.ts'),'utf8').replace(/\r\n/g,'\n').replace(/^export\s+/gm,'');
  const code=ts.transpile(source+'\n globalThis.normalize = normalizeAppearance;', {target:ts.ScriptTarget.ES2022});const c={};vm.runInNewContext(code,c);
- for(const value of [{},null,{motion:'unrecognized'},{motion:{}}])assert.equal(c.normalize(value).motion,'system');
- assert.equal(c.normalize({motion:'full',theme:'dark',accent:'blue',sidebarWidth:280}).sidebarWidth,280);
+ for(const value of [{},null,{motion:'unrecognized'},{motion:{}}])assert.equal(c.normalize(value).motion,'full');
+ for(const [sidebarWidth,expected] of [[undefined,315],[280,315],[315,315],[360,360],[420,420],[460,420]]) {
+   assert.equal(c.normalize({motion:'full',theme:'dark',accent:'blue',sidebarWidth}).sidebarWidth,expected);
+ }
 });

@@ -161,8 +161,8 @@ test('real browser: scheduled tasks can be created, paused and restored', { skip
   const reloaded = new Promise((resolve) => { loadResolve = resolve; });
   await cdp('Page.reload');
   await reloaded;
-  await wait("document.readyState === 'complete' && typeof loadScheduledTasks === 'function' && typeof currentSessionId !== 'undefined' && !!document.querySelector('.nav-btn[data-view=\"scheduled\"]')");
-  await evaluate("document.querySelector('.nav-btn[data-view=\"scheduled\"]').click(); true");
+  await wait("document.readyState === 'complete' && typeof currentSessionId !== 'undefined' && !!currentSessionId");
+  await evaluate("sidebarSettingsToggle.click(); document.querySelector('#sidebarSettings [data-sidebar-view=scheduled]').click(); true");
   await wait("document.getElementById('view-scheduled').classList.contains('active') && scheduledTasksLoaded");
   await wait("document.querySelectorAll('.scheduled-card').length === 1");
   assert.equal(await evaluate("document.querySelector('.scheduled-switch').getAttribute('aria-checked')"), 'false');
@@ -186,6 +186,7 @@ test('real browser: scheduled tasks can be created, paused and restored', { skip
   await cdp('Emulation.setDeviceMetricsOverride', { width: 430, height: 900, deviceScaleFactor: 1, mobile: true });
   await evaluate("document.getElementById('scheduledNewBtn').click(); true");
   await wait("document.getElementById('scheduledEditor').classList.contains('is-open')");
+  await wait("document.querySelector('.scheduled-editor').getAnimations().length === 0 && !document.querySelector('.view.active.is-entering')");
   const sheet = await evaluate(`(() => {
     const box = document.querySelector('.scheduled-editor').getBoundingClientRect();
     return { width: Math.round(box.width), bottom: Math.round(box.bottom), viewport: innerHeight,

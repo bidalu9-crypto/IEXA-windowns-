@@ -103,6 +103,7 @@ test('real browser: a sent prompt sits at the top with the reply right under it'
   }
   await new Promise((resolve) => setTimeout(resolve, 600));
 
+  await require('./helpers/streaming-turn')(evaluate);
   await evaluate(`(() => {
     chatInput.value = '查一下广东油价';
     chatInput.dispatchEvent(new Event('input', { bubbles: true }));

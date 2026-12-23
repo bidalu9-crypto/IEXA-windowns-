@@ -48,14 +48,9 @@ test('the composer only ever narrows through the variable', () => {
   }
 });
 
-test('the landing screen caps both surfaces at one measure', () => {
-  // The hero centres the composer at 780px; a sibling strip without its own cap
-  // stretched the full column and hung past the input on both sides.
-  assert.match(workbench, /--composer-max: 780px/, 'the cap is declared once');
-  assert.match(workbench, /#view-chat\.is-welcome \.chat-input-area \{ max-width: var\(--composer-max, 780px\)/,
-    'the composer reads it');
-  assert.match(workbench, /#view-chat\.is-welcome \.composer-dock \{ max-width: var\(--composer-max, 780px\)/,
-    'the strip reads the same measure');
-  assert.doesNotMatch(workbench, /#view-chat\.is-welcome \.chat-input-area \{ max-width: 780px/,
-    'no literal 780px alongside the variable');
+test('the composer and dock share one cap in empty and populated sessions', () => {
+  assert.match(workbench, /--composer-max: 780px/);
+  assert.match(workbench, /\.workbench-shell \.chat-input-area \{[^}]*max-width: var\(--composer-max, 780px\)/);
+  assert.match(dock, /\.composer-dock \{[^}]*max-width: var\(--composer-max, 780px\)/);
+  assert.doesNotMatch(workbench, /\.is-welcome \.(?:chat-input-area|composer-dock)\s*\{/);
 });

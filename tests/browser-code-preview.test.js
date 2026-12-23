@@ -93,8 +93,10 @@ test('real browser: opening a source file shows the code preview', { skip: !brow
   await evaluate(`void switchSession('${sessionId}'); true`);
   await wait("document.querySelectorAll('#chatMessages .message').length === 2");
 
-  await evaluate("document.getElementById('filesPanel').style.display = 'flex'; true");
-  await evaluate("(async () => { await loadProjectState(); await openFilePreview('src/load.js'); return true })()");
+  // The selected project belongs to the file browser, not the current session.
+  await evaluate(`applyThemePreference('light', false); openProjectPath(${JSON.stringify(workspace)})`);
+  await evaluate("openFilePreview('src/load.js')");
+  assert.equal(await evaluate("document.getElementById('projectDialog').open"), true);
   await wait("document.querySelectorAll('.code-preview-line').length > 5");
 
   const view = await evaluate(`(() => {
@@ -141,7 +143,10 @@ test('real browser: opening a source file shows the code preview', { skip: !brow
 
   const artifact = path.resolve('.iexa-artifacts', 'code-preview');
   fs.mkdirSync(artifact, { recursive: true });
-  const cropRect = { x: 978, y: 540, width: 292, height: 360, scale: 2 };
+  const cropRect = await evaluate(`(() => {
+    const { x, y, width, height } = document.getElementById('filesPreview').getBoundingClientRect();
+    return { x, y, width, height, scale: 2 };
+  })()`);
   const unwrapped = await cdp('Page.captureScreenshot', { format: 'png', clip: cropRect });
   fs.writeFileSync(path.join(artifact, 'crop-unwrapped.png'), Buffer.from(unwrapped.result.data, 'base64'));
 

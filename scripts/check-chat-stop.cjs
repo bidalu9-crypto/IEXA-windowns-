@@ -19,7 +19,7 @@ const out = path.resolve(process.env.IEXA_STOP_TEST_OUTPUT || path.join(root, '.
 fs.mkdirSync(out, { recursive: true });
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
-const report = { mode, scenario, startedAt: new Date().toISOString(), scope: 'Actual app entry, actual renderer mouse clicks, actual AgentRuntime + ' + scenario + ', local OpenAI-compatible provider only, thousands of persisted history messages; chat Stop is distinct from IDE Stop', checks: [], providerRequests: [], diagnostics: [], measurements: {} };
+const report = { mode, scenario, startedAt: new Date().toISOString(), scope: 'Actual app entry, actual renderer mouse clicks, actual AgentRuntime + ' + scenario + ', local OpenAI-compatible provider only, thousands of persisted history messages; chat Stop cancels the active turn', checks: [], providerRequests: [], diagnostics: [], measurements: {} };
 let child, main, page, provider, fixture, expectedPids = [], expectedIdentities = [], pageClosed = false;
 const supervisor = createSupervisor({ output: out, maximumDurationMs: Number(process.env.IEXA_STOP_ACCEPTANCE_TIMEOUT_MS || 300000), onStop: reason => { report.resourceStopReason = reason; save(); } });
 const save = () => fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2));

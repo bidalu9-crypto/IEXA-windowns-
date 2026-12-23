@@ -25,7 +25,7 @@ test('real browser: edited-file card review, guarded undo, persistence and two t
   await cdp('Page.navigate',{url:`http://127.0.0.1:${port}/#login=${code}`});
   await wait("typeof SafeMarkdown !== 'undefined' && document.body.dataset.mobileClient === 'desktop'");
 
-  await wait("currentSessionId && document.getElementById('shellAddProject')");
+  await wait("currentSessionId && document.getElementById('shellNewCategory')");
 
   const artifact=path.resolve('.iexa-artifacts/plan-20260917-ui-review');fs.mkdirSync(artifact,{recursive:true});
   const root=fs.realpathSync.native(process.env.IEXA_WORKSPACE),sid=await evaluate('currentSessionId');

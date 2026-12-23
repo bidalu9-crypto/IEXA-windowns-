@@ -6,10 +6,19 @@ const {functions}=require('./helpers/transcript-harness.cjs');
 const root=path.resolve(__dirname,'../src/renderer');
 function setup(t){const dom=new JSDOM(fs.readFileSync(path.join(root,'index.html'),'utf8'),{runScripts:'outside-only',url:'http://localhost/'});t.after(()=>dom.window.close());require('./helpers/install-i18n')(dom.window);return dom.window;}
 
-test('both project open controls are independent labelled SVG buttons, not text glyphs or nested buttons',t=>{
- const w=setup(t),d=w.document;
- for(const id of ['shellAddProject','filesOpenBtn']){const b=d.getElementById(id);assert.equal(b.tagName,'BUTTON');assert.ok(b.classList.contains('ui-icon-button'));assert.equal(b.type,'button');assert.equal(b.getAttribute('aria-label'),'打开项目文件夹');assert.equal(b.textContent.trim(),'');assert.equal(b.querySelector('use').getAttribute('href'),'#ui-plus');assert.equal(b.parentElement.closest('button'),null);}
- assert.equal(d.querySelector('#shellProjectBtn use[href="#ui-plus"]'),null);assert.ok(d.querySelector('#shellProjectBtn use[href="#ui-chevron-right"]'));
+test('one project button serves both layouts; folder selection is inside the modal',t=>{
+ const d=setup(t).document;
+ const triggers=d.querySelectorAll('button[aria-controls="projectDialog"]');
+ assert.equal(triggers.length,1);
+ const b=triggers[0];
+ assert.equal(b.id,'shellOpenProject');assert.equal(b.textContent.trim(),'项目');
+ assert.equal(b.type,'button');assert.equal(b.getAttribute('aria-haspopup'),'dialog');
+ assert.ok(b.getAttribute('aria-label'));
+ assert.equal(b.querySelector('use').getAttribute('href'),'#ui-folder');
+ const folder=d.querySelector('#projectDialog #filesOpenBtn');
+ assert.equal(folder.getAttribute('aria-label'),'打开项目文件夹');
+ assert.equal(folder.querySelector('use').getAttribute('href'),'#ui-folder-plus');
+ assert.equal(folder.parentElement.closest('button'),null);
 });
 
 test('shared toolbar icon buttons have accessible names and all symbols resolve',t=>{
@@ -18,11 +27,17 @@ test('shared toolbar icon buttons have accessible names and all symbols resolve'
  for(const use of d.querySelectorAll('use'))assert.ok(d.querySelector(use.getAttribute('href')),use.getAttribute('href'));
 });
 
-test('project plus and row keep the original picker action exactly once with disabled behavior',t=>{
- const w=setup(t),d=w.document;w.eval(fs.readFileSync(path.join(root,'services/WorkbenchShell.js'),'utf8'));
- let calls=0;d.getElementById('filesOpenBtn').onclick=()=>calls++;
- for(const id of ['shellAddProject','shellProjectBtn','shellOpenProject','filesOpenBtn']){const before=calls;d.getElementById(id).click();assert.equal(calls,before+1);}
- d.getElementById('shellAddProject').disabled=true;d.getElementById('shellAddProject').click();assert.equal(calls,4);
+test('opening the project tool alone never invokes the native folder picker',t=>{
+ const w=setup(t),d=w.document;
+ w.eval(fs.readFileSync(path.join(root,'services/WorkbenchShell.js'),'utf8'));
+ w.eval(fs.readFileSync(path.join(root,'services/FilesPanel.js'),'utf8'));
+ w.installPluginWorkspaceBridge=()=>{};w.matchMedia=()=>({matches:false});
+ const dialog=d.getElementById('projectDialog');dialog.showModal=()=>dialog.open=true;
+ let calls=0;w.iexaDesktop={pickFolder:async()=>{calls++;return null;}};
+ w.initFilesPanel();d.getElementById('shellOpenProject').click();
+ assert.equal(dialog.open,true);assert.equal(calls,0);
+ const picker=d.getElementById('filesOpenBtn');picker.click();assert.equal(calls,1);
+ picker.disabled=true;picker.click();assert.equal(calls,1);
 });
 
 test('special folder categories retain semantic labels without overlapping black-fill fallback paths',t=>{

@@ -69,10 +69,15 @@ test('real browser: the compaction panel saves a custom window and trigger', { s
 
   await cdp('Runtime.enable');
   await cdp('Page.enable');
+  // Compaction controls are hidden on the phone layout.
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/#login=${code}` });
   await wait("typeof initContextCompactionControl === 'function' && typeof currentSessionId !== 'undefined' && currentSessionId");
 
-  assert.equal(await evaluate("document.getElementById('contextCompactionLabel').textContent"), '自动');
+  // The UI starts at 1M. Explicitly pick auto before testing a custom ceiling.
+  await wait("document.getElementById('contextCompactionLabel').textContent === '1M'");
+  await evaluate("contextCompactionBtn.click(); document.querySelector('.cc-chip[data-limit=auto]').click(); true");
+  await wait("contextCompactionBtn.ariaExpanded === 'false' && contextCompactionLabel.textContent === '自动'");
 
   await evaluate("document.getElementById('contextCompactionBtn').click(); true");
   await wait("document.getElementById('contextCompactionMenu').style.display === 'block'");

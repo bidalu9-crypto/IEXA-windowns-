@@ -5,13 +5,13 @@ const {spawn}=require('node:child_process');
 const {once}=require('node:events');
 const browser=process.env.IEXA_TEST_BROWSER || ['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(x=>fs.existsSync(x));
 
-test('real browser: archive, independent panels, folding, FLIP send and streaming frame probe', {skip:!browser,timeout:60000},async(t)=>{
+test('real browser: archive, sidebar, workspace dialogs, folding, FLIP send and streaming frame probe', {skip:!browser,timeout:60000},async(t)=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'iexa-browser-'));process.env.IEXA_WORKSPACE=path.join(dir,'workspace');
   const backend=require('../dist/main/server');const server=await backend.startServer(0,false);const port=server.address().port;
   const code=backend.getServerCredentials(server).loginCode;
   const proc=spawn(browser,['--headless=new','--disable-background-timer-throttling','--disable-renderer-backgrounding','--no-first-run','--no-default-browser-check','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${path.join(dir,'profile')}`,'about:blank'],{windowsHide:true,stdio:['ignore','ignore','pipe']});
   let socket;const exited=once(proc,'exit');
-  t.after(async()=>{if(socket){try{socket.close();}catch{}}if(proc.exitCode===null)proc.kill();await Promise.race([exited,new Promise(r=>setTimeout(r,1500))]);server.closeAllConnections();await new Promise(r=>server.close(r));try{fs.rmSync(dir,{recursive:true,force:true,maxRetries:3,retryDelay:200});}catch{}});
+  t.after(async()=>{if(socket){try{socket.close();}catch{}}if(proc.exitCode===null)proc.kill();await Promise.race([exited,new Promise(r=>setTimeout(r,1500))]);server.closeAllConnections();await new Promise(r=>server.close(r));try{await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:8,retryDelay:120});}catch{}});
   const wsUrl=await new Promise((resolve,reject)=>{let log='';const timeout=setTimeout(()=>reject(new Error('browser startup timeout')),12000);proc.stderr.on('data',d=>{log+=d;const m=log.match(/DevTools listening on (ws:\/\/\S+)/);if(m){clearTimeout(timeout);resolve(m[1]);}});proc.once('error',reject);});
   const endpoint=new URL(wsUrl);const pages=await fetch(`http://${endpoint.host}/json`).then(r=>r.json());
   socket=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);await new Promise((r,j)=>{socket.onopen=r;socket.onerror=j;});
@@ -21,7 +21,7 @@ test('real browser: archive, independent panels, folding, FLIP send and streamin
   async function evaluate(expression){const result=await cdp('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(result.result?.exceptionDetails)throw new Error(JSON.stringify(result.result.exceptionDetails));return result.result?.result?.value;}
   async function wait(expression){for(let i=0;i<80;i++){if(await evaluate(expression))return;await new Promise(r=>setTimeout(r,100));}throw new Error('UI condition timeout: '+expression);}
   await cdp('Runtime.enable');await cdp('Page.enable');
-  await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+  await cdp('Emulation.setDeviceMetricsOverride',{width:1266,height:1000,deviceScaleFactor:1,mobile:false});
   await cdp('Page.navigate',{url:`http://127.0.0.1:${port}/#login=${code}`});
   await wait("typeof SafeMarkdown !== 'undefined' && document.body.dataset.mobileClient === 'desktop'");
   assert.equal(await evaluate('location.hash'),'');
@@ -33,48 +33,87 @@ test('real browser: archive, independent panels, folding, FLIP send and streamin
   assert.deepEqual(exceptions,[],'application boot must not have uncaught JS/CSP script errors');
 
   await wait("currentSessionId && document.getElementById('leftPanelToggle').getAttribute('aria-expanded') === 'true'");
-  const artifact=path.resolve('.iexa-artifacts/plan-20260917');fs.mkdirSync(artifact,{recursive:true});
-  const panelState=()=>evaluate("({left:getComputedStyle(document.getElementById('sidebar')).display!=='none',right:getComputedStyle(document.getElementById('filesPanel')).display!=='none'})");
-  const composerWidth=()=>evaluate("document.querySelector('.chat-input-area').getBoundingClientRect().width");
-  const settleLayout=()=>new Promise(r=>setTimeout(r,350));
-  // The landing composer is capped; the panel-follow rule applies to the dock.
-  await evaluate("window.dismissWelcome?.(); true");await settleLayout();
-  assert.deepEqual(await panelState(),{left:true,right:true});
-  const widthBoth=await composerWidth();
-  await evaluate("document.getElementById('leftPanelToggle').click()");assert.deepEqual(await panelState(),{left:false,right:true});
-  await settleLayout();
-  const widthLeftClosed=await composerWidth();
-  assert.ok(widthLeftClosed>widthBoth+20,'closing the left panel widens the composer: '+widthBoth+' → '+widthLeftClosed);
-  await evaluate("document.getElementById('rightPanelToggle').click()");assert.deepEqual(await panelState(),{left:false,right:false});
-  await settleLayout();
-  const widthNone=await composerWidth();
-  assert.ok(widthNone>widthLeftClosed+20,'closing the right panel widens it again: '+widthLeftClosed+' → '+widthNone);
-  assert.equal(await evaluate("getComputedStyle(document.querySelector('.chat-input-area')).maxWidth"),'none','no fixed 880px cap');
-  await evaluate("document.getElementById('leftPanelToggle').click()");assert.deepEqual(await panelState(),{left:true,right:false});
-  await settleLayout();
-  assert.ok(await composerWidth()<widthNone-20,'reopening a panel narrows the composer again');
+  const toggleSidebar = async () => {
+    // Sample the actual CSS transitions halfway through, rather than hoping
+    // a timer fires before the animation finishes on a busy test runner.
+    const mid = await evaluate(`(() => {
+      document.documentElement.dataset.motion = 'full';
+      const sidebar = document.getElementById('sidebar');
+      const before = sidebar.getBoundingClientRect();
+      document.getElementById('leftPanelToggle').click();
+      const transitions = sidebar.getAnimations().filter(a => ['margin-left', 'opacity'].includes(a.transitionProperty));
+      for (const a of transitions) a.currentTime = a.effect.getTiming().duration / 2;
+      const style = getComputedStyle(sidebar);
+      return { display: style.display, visibility: style.visibility, opacity: Number(style.opacity),
+        width: before.width, edge: sidebar.getBoundingClientRect().right,
+        chatLeft: document.querySelector('.chat-container').getBoundingClientRect().left };
+    })()`);
+    assert.equal(mid.display, 'grid');
+    assert.equal(mid.visibility, 'visible');
+    assert.ok(mid.opacity > 0 && mid.opacity < 1, `sidebar fades: ${JSON.stringify(mid)}`);
+    assert.ok(mid.edge > 0 && mid.edge < mid.width, `sidebar slides: ${JSON.stringify(mid)}`);
+    assert.ok(Math.abs(mid.edge - mid.chatLeft) < 1, `chat tracks the moving edge: ${JSON.stringify(mid)}`);
+  };
+  const checkColumn = async shown => {
+    await wait(`document.getElementById('leftPanelToggle').ariaExpanded === '${shown}' && !document.getElementById('sidebar').getAnimations().length`);
+    const box = await evaluate(`(() => {
+      const input = document.querySelector('.chat-input-area'), b = input.getBoundingClientRect();
+      const c = document.querySelector('.chat-container').getBoundingClientRect();
+      const sidebar = document.getElementById('sidebar').getBoundingClientRect();
+      const zoom = input.currentCSSZoom || 1;
+      return { width: b.width / zoom, available: c.width / zoom - 48, offset: (b.left + b.right - c.left - c.right) / 2,
+        sidebarVisible: sidebar.right > 1, dividerVisible: document.getElementById('sidebarResizer').offsetWidth > 0,
+        left: c.left, sidebarRight: sidebar.right, rightGap: innerWidth - c.right };
+    })()`);
+    assert.equal(box.sidebarVisible, shown, JSON.stringify(box));
+    assert.equal(box.dividerVisible, shown, JSON.stringify(box));
+    assert.ok(Math.abs(box.left - (shown ? box.sidebarRight : 0)) < 1 && Math.abs(box.rightGap) < 1, JSON.stringify(box));
+    assert.ok(Math.abs(box.width - Math.min(780, box.available)) < 1 && Math.abs(box.offset) < 1, JSON.stringify(box));
+    return box.width;
+  };
+  assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('.workbench-header .shell-toolbar-button'), b => b.id)"),
+    ['shellTerminalBtn', 'shellOpenProject', 'naturalChatBtn', 'leftPanelToggle']);
+  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('#rightPanelToggle,#shellFocusBtn,#chatFocusToggle,#filesResizer'), el => el.id)`), []);
+  await evaluate("window.dismissWelcome(); true");
+  const withSidebar = await checkColumn(true);
+  for (const [trigger, dialog, content] of [
+    ['shellOpenProject', 'projectDialog', 'filesPanel'],
+    ['shellTerminalBtn', 'terminalDialog', 'terminalPanel'],
+  ]) {
+    assert.equal(await evaluate(`document.getElementById('${dialog}').open`), false);
+    await evaluate(`document.getElementById('${trigger}').click()`);
+    await wait(`document.querySelector('dialog#${dialog}[open] #${content}')?.offsetWidth > 0`);
+    assert.equal(await evaluate("document.querySelectorAll('dialog[open]').length"), 1);
+    assert.equal(await checkColumn(true), withSidebar, 'opening a dialog leaves chat in place');
+    await evaluate(`document.getElementById('${dialog}Close').click()`);
+    await wait(`!document.getElementById('${dialog}').open`);
+  }
+  await toggleSidebar();
+  const withoutSidebar = await checkColumn(false);
+  assert.ok(withoutSidebar > withSidebar + 20, 'closing the sidebar widens a constrained composer');
+  assert.ok(Math.abs(withoutSidebar - 780) < 1, 'the dock retains the landing cap on a wide desktop');
+  await evaluate('window.__beforeReload = true');
+  await cdp('Page.reload');
+  await wait("!window.__beforeReload && typeof currentSessionId !== 'undefined' && currentSessionId && document.getElementById('leftPanelToggle')?.ariaExpanded === 'false'");
+  assert.equal(await checkColumn(false), withoutSidebar, 'the hidden state survives a reload');
+  await toggleSidebar();
+  assert.equal(await checkColumn(true), withSidebar, 'reopening the sidebar restores the previous column');
 
-  // New-task entry: compact tonal button, icon chip on the left, keycap right.
+  // Measure the current sidebar's left-aligned new-chat entry in layout pixels.
   const newTask = await evaluate(`(() => {
     const b = document.getElementById('shellNewThread');
-    const s = getComputedStyle(b);
-    const icon = b.querySelector('.shell-new-thread-icon');
-    const iconStyle = icon ? getComputedStyle(icon) : null;
-    const box = b.getBoundingClientRect();
-    return { justify: s.justifyContent, radius: s.borderRadius, bg: s.backgroundColor,
-      icon: b.querySelector('svg use').getAttribute('href'), height: Math.round(box.height),
-      chip: iconStyle ? { width: Math.round(icon.getBoundingClientRect().width), height: Math.round(icon.getBoundingClientRect().height), radius: iconStyle.borderRadius } : null };
+    const chip = b.querySelector('.shell-new-thread-icon');
+    const icon = chip.querySelector('svg');
+    return { inset: (chip.getBoundingClientRect().left - b.getBoundingClientRect().left) / b.currentCSSZoom,
+      height: b.offsetHeight, width: chip.offsetWidth, radius: getComputedStyle(b).borderRadius,
+      icon: icon.querySelector('use').getAttribute('href'), bg: getComputedStyle(b).backgroundColor };
   })()`);
-  assert.equal(newTask.justify, 'flex-start');
-  assert.equal(newTask.radius, '10px');
-  assert.ok(newTask.height >= 36 && newTask.height <= 40, 'compact height: ' + newTask.height);
+  assert.ok(Math.abs(newTask.inset - 8) < 1, JSON.stringify(newTask));
+  assert.equal(newTask.radius, '9px');
+  assert.ok(newTask.height >= 34 && newTask.height <= 40, 'compact height: ' + newTask.height);
   assert.equal(newTask.icon, '#ui-new-session');
-  assert.ok(newTask.chip && newTask.chip.width === 26 && newTask.chip.height === 26, 'icon sits in a 26px chip');
-  assert.equal(newTask.chip.radius, '8px');
-  assert.notEqual(newTask.bg, 'rgb(255, 255, 255)', 'the button is tonal, not a white card');
-  await evaluate("window.__beforeReload=true");
-  await cdp('Page.reload');await wait("!window.__beforeReload && typeof currentSessionId !== 'undefined' && currentSessionId && document.getElementById('rightPanelToggle')?.getAttribute('aria-expanded') === 'false'");
-  assert.deepEqual(await panelState(),{left:true,right:false});
+  assert.equal(newTask.width, 18);
+  assert.equal(newTask.bg, 'rgba(0, 0, 0, 0)');
 
   const archivedId=await evaluate("currentSessionId");
   assert.equal(await evaluate("setSessionArchived(currentSessionId,true)"),true);
@@ -101,6 +140,9 @@ test('real browser: archive, independent panels, folding, FLIP send and streamin
       return window.__realFetch(input,init);
     };
     document.documentElement.dataset.motion='full';
+    Object.assign(sessionsCache.find(s => s.id === currentSessionId), {
+      modelSelectionRequired: false, modelBinding: { profileId: 'plan-fixture' }
+    });
     chatInput.value='界面回归验证：'+ '中文😀'.repeat(180);chatInput.dispatchEvent(new Event('input',{bubbles:true}));
     sendMessage();
   })()`);
@@ -111,8 +153,8 @@ test('real browser: archive, independent panels, folding, FLIP send and streamin
   assert.equal(await evaluate("document.querySelector('.message.user .user-message-text').textContent===window.__sentPayload.message"),true);
   await evaluate("document.querySelector('.message.user .message-fold-toggle').click()");
   assert.equal(await evaluate("window.__sendAnimations[0].frames[0].transform!==window.__sendAnimations[0].frames[1].transform"),true);
-  // The reply actions, in order: translate, copy, regenerate, share.
-  assert.deepEqual(await evaluate("Array.from(document.querySelector('.message.assistant .assistant-message-actions').querySelectorAll('button')).map(button=>button.dataset.action)"),['translate','copy','retry','share','doc','speak']);
+  // Keep the full set of reply actions in their visible order.
+  assert.deepEqual(await evaluate("Array.from(document.querySelector('.message.assistant .assistant-message-actions').querySelectorAll('button')).map(button=>button.dataset.action)"),['translate','copy','retry','share','doc','speak','delete']);
   assert.equal(await evaluate("formatEstimatedCost(null)"),'未配置价格');
   assert.equal(await evaluate("formatEstimatedCost(0)"),'$0.00');
   assert.equal(await evaluate("formatEstimatedCost(0.00001234)"),'$0.00001234');
@@ -141,10 +183,7 @@ test('real browser: archive, independent panels, folding, FLIP send and streamin
     }requestAnimationFrame(tick);
   })`);
   assert.equal(metrics.complete,true);assert.equal(metrics.unhighlightedRuns,0);assert.equal(metrics.updates,60);
-  fs.writeFileSync(path.join(artifact,'browser-frame-metrics.json'),JSON.stringify(metrics,null,2));
   console.log('BROWSER_FRAME_METRICS '+JSON.stringify(metrics));
-  const capture=await cdp('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
-  fs.writeFileSync(path.join(artifact,'chat-browser.png'),Buffer.from(capture.result.data,'base64'));
   assert.deepEqual(exceptions,[],'no uncaught errors in new interactions');
   const close=cdp('Browser.close').catch(()=>{});await Promise.race([close,new Promise(r=>setTimeout(r,1000))]);
 });

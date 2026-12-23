@@ -2,7 +2,7 @@
 // The reasoning chip must describe what the provider will actually receive.
 //
 // `applyThinkingLevelUI` reads the profile's wire capability, so this drives the
-// real page with three profiles: a V4 gateway that takes high/max, a pre-V4
+// real page with profiles including a V4 gateway, a pre-V4
 // DeepSeek that sends nothing, and a chat model with no reasoning mode.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -70,12 +70,15 @@ test('real browser: the reasoning chip states what the provider actually receive
   await cdp('Page.enable');
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/#login=${code}` });
-  await wait("document.readyState === 'complete' && typeof applyThinkingLevelUI === 'function' && typeof modelSelectorProfiles !== 'undefined'");
+  await wait("document.readyState === 'complete' && typeof applyThinkingLevelUI === 'function' && typeof visibleSessionId !== 'undefined' && sessionsCache.some(s => s.id === visibleSessionId)");
   await new Promise((resolve) => setTimeout(resolve, 900));
+  await evaluate("IexaI18n.setLocale('zh-CN'); true");
 
   const probe = async (profile, level) => evaluate(`(() => {
     modelSelectorProfiles = [${JSON.stringify(profile)}];
-    activeProfileId = ${JSON.stringify(profile.id)};
+    const session = sessionsCache.find(s => s.id === visibleSessionId);
+    session.modelBinding = { profileId: ${JSON.stringify(profile.id)} };
+    session.modelSelectionRequired = false;
     applyThinkingLevelUI(${JSON.stringify(level)});
     const btn = document.getElementById('thinkingLevelBtn');
     const slider = document.getElementById('thinkingLevelSlider');
@@ -97,7 +100,7 @@ test('real browser: the reasoning chip states what the provider actually receive
   assert.equal(v4.topLevel, 'max', 'every step up to max is reachable');
   assert.equal(v4.sliderDisabled, false);
   assert.equal(v4.label, '最大');
-  assert.match(v4.note, /high \/ max/, 'the menu states the two values the gateway forwards');
+  assert.match(v4.note, /low.*medium.*max/, 'the menu names the values the V4 request builder sends');
 
   const preV4 = await probe({ id: 'p_ds', provider: 'openai', model: 'deepseek-reasoner', maxThinkingLevel: 'high', thinkingWire: 'model-decides' }, 'high');
   assert.equal(preV4.disabled, true, 'a level that is never sent cannot be chosen');
@@ -115,4 +118,12 @@ test('real browser: the reasoning chip states what the provider actually receive
   assert.equal(legacy.disabled, false, 'a profile without the wire field still resolves from the model id');
   assert.equal(legacy.topLevel, 'max', 'ultra is clamped to the local max, not hidden');
   assert.equal(legacy.level, 'max');
+
+  const astra = await probe({ id: 'p_astra', provider: 'openai', model: 'gpt-6.3-astra', maxThinkingLevel: 'xhigh', thinkingWire: 'levels' }, 'max');
+  assert.equal(astra.level, 'xhigh');
+  assert.equal(astra.label, 'Ultra');
+  assert.equal(astra.topLevel, 'xhigh');
+  const capped = await probe({ id: 'capped', provider: 'openai', model: 'gpt-6-sol', maxThinkingLevel: 'high', thinkingWire: 'levels' }, 'ultra');
+  assert.equal(capped.level, 'high');
+  assert.equal(capped.label, '高', 'the label is computed after clamping');
 });

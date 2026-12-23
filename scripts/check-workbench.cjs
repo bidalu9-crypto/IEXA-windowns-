@@ -76,7 +76,8 @@ app.whenReady().then(async () => {
     }
     if (name === 'light') {
       await window.webContents.executeJavaScript(`
-        document.getElementById('sidebarMore').open=true;
+        document.getElementById('sidebarSettings').hidden=false;
+        document.getElementById('sidebarSettingsToggle').setAttribute('aria-expanded','true');
         document.querySelectorAll('.nav-btn').forEach(b=>b.classList.toggle('active',b.dataset.view==='settings'));
         document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id==='view-settings'));
       `);

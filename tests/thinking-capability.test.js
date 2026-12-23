@@ -14,12 +14,12 @@ const path = require('node:path');
 
 const { maxThinkingLevel, thinkingWire, clampThinkingLevel } = require('../dist/main/providers/ModelCapabilities');
 
-test('DeepSeek V4 exposes max, because its gateway accepts high and max', () => {
-  assert.equal(maxThinkingLevel('openai', 'BLANK-deepseek-v4.1-flash'), 'max');
-  assert.equal(maxThinkingLevel('openai', 'deepseek-v4-pro'), 'max');
+test('DeepSeek V4 exposes the four-level ladder its selector shows', () => {
+  assert.equal(maxThinkingLevel('openai', 'BLANK-deepseek-v4.1-flash'), 'high');
+  assert.equal(maxThinkingLevel('openai', 'deepseek-v4-pro'), 'high');
   // The cap is a ceiling, not a rewrite: lower levels stay where they are.
   assert.equal(clampThinkingLevel('medium', 'openai', 'deepseek-v4.1-flash'), 'medium');
-  assert.equal(clampThinkingLevel('ultra', 'openai', 'deepseek-v4.1-flash'), 'max');
+  assert.equal(clampThinkingLevel('ultra', 'openai', 'deepseek-v4.1-flash'), 'high');
 });
 
 test('pre-V4 DeepSeek is reported as model-decides rather than a selectable level', () => {
@@ -54,7 +54,8 @@ test('the renderer reads the wire field and never shows a dead level as active',
   assert.match(view, /slider\.disabled = maxIndex === 0 \|\| wire !== 'levels'/);
   assert.match(view, /const levelLabel = wire === 'model-decides'/, 'the chip must name the real state');
   assert.match(view, /getElementById\('thinkingSliderNote'\)/, 'the menu must state what will be sent');
-  assert.match(view, /if \(model\.includes\('deepseek-v4'\)\) return 'max'/,
-    'an older backend must not hide the top steps');
-  assert.match(view, /const activeProfile = modelSelectorProfiles/);
+  assert.match(view, /if \(model\.includes\('deepseek-v4'\)\) return 'high'/,
+    'an older backend must show the same four-step ladder as the live backend');
+  assert.match(view, /const activeProfile = activeSessionProfile\(\)/,
+    'the ceiling must come from the visible session, not the global profile');
 });

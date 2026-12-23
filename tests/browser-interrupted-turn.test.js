@@ -103,6 +103,9 @@ test('real browser: an interrupted turn offers 继续 and asks for a continuatio
 
   // 继续 must ask the server to continue the stored turn, not resend the prompt.
   await evaluate(String.raw`(() => {
+    Object.assign(sessionsCache.find(s => s.id === currentSessionId), {
+      modelSelectionRequired: false, modelBinding: { profileId: 'resume-fixture' },
+    });
     window.__realFetch = window.fetch;
     window.__chatBody = null;
     window.fetch = async (input, init) => {

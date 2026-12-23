@@ -112,8 +112,9 @@ test('real browser: settings rows, provider list and the sectioned editor hold t
       avatars: Array.from(document.querySelectorAll('.profile-avatar')).map((el) => el.querySelector('svg.provider-logo')?.getAttribute('data-provider') || null),
       chips: Array.from(document.querySelectorAll('.profile-provider-chip')).map((el) => el.textContent),
       rowBorder: getComputedStyle(document.querySelectorAll('.profile-card')[1]).borderTopWidth,
-      activeChip: document.querySelector('.profile-card.active .profile-active-chip')?.textContent,
-      activeActions: Number(getComputedStyle(document.querySelector('.profile-card.active .profile-card-actions')).opacity),
+      selectable: !!document.querySelector('.profile-card.active, .profile-card[data-ui-action], .profile-active-chip'),
+      controls: [...document.querySelectorAll('.profile-card')].map(card =>
+        [...card.querySelectorAll('button')].map(button => button.dataset.uiAction)),
       idleActions: Number(getComputedStyle(document.querySelectorAll('.profile-card')[1].querySelector('.profile-card-actions')).opacity),
       pageWidth: Math.round(document.querySelector('.settings-page').getBoundingClientRect().width),
     };
@@ -126,8 +127,8 @@ test('real browser: settings rows, provider list and the sectioned editor hold t
   assert.deepEqual(page.avatars, ['deepseek', 'deepseek'], 'each tile wears the model vendor, not the gateway label');
   assert.deepEqual(page.chips, ['openai', 'openai'], 'each row names its provider');
   assert.equal(page.rowBorder, '1px', 'idle rows keep a visible card edge');
-  assert.equal(page.activeChip, '当前');
-  assert.equal(page.activeActions, 1, 'the active row keeps its actions visible');
+  assert.equal(page.selectable, false, 'settings rows do not select a default model');
+  assert.deepEqual(page.controls, [['editProfile', 'deleteProfile'], ['editProfile', 'deleteProfile']]);
   assert.equal(page.idleActions >= 0.5, true, 'idle rows keep their actions legible: ' + page.idleActions);
   assert.ok(page.pageWidth >= 860, 'the page fills its column: ' + page.pageWidth);
 

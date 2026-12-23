@@ -69,7 +69,7 @@ test('real browser: a view switch keeps the transcript where the reader left it'
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
   await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/#login=${code}` });
   await wait("typeof SafeMarkdown !== 'undefined' && document.body.dataset.mobileClient === 'desktop'");
-  await wait("currentSessionId && document.getElementById('shellAddProject')");
+  await wait("currentSessionId && document.getElementById('shellNewCategory')");
 
   const root = fs.realpathSync.native(process.env.IEXA_WORKSPACE);
   const histDir = path.join(root, '.iexa-sessions');
@@ -95,6 +95,23 @@ test('real browser: a view switch keeps the transcript where the reader left it'
   await evaluate(`switchSession(${JSON.stringify(sessionId)})`);
   await wait(`document.querySelectorAll('.chat-messages .message').length === ${total}`);
   await new Promise(r => setTimeout(r, 600));
+
+  const scrollbar = await evaluate(`(() => {
+    document.documentElement.dataset.windowChrome = 'custom';
+    const el = document.querySelector('.chat-messages');
+    const pane = document.querySelector('.chat-container');
+    const track = getComputedStyle(el, '::-webkit-scrollbar');
+    const b = el.getBoundingClientRect(), p = pane.getBoundingClientRect();
+    return { width: track.width, scrollbarMode: getComputedStyle(el).scrollbarWidth,
+      inset: p.right - b.right, gapToResize: (p.right - 5) - b.right,
+      hitsContent: el.scrollHeight > el.clientHeight };
+  })()`);
+  assert.equal(scrollbar.width, '14px');
+  assert.equal(scrollbar.scrollbarMode, 'auto');
+  assert.ok(scrollbar.inset >= 12 && scrollbar.inset <= 18, JSON.stringify(scrollbar));
+  assert.ok(scrollbar.gapToResize >= 6, JSON.stringify(scrollbar));
+  assert.equal(scrollbar.hitsContent, true);
+  await evaluate('delete document.documentElement.dataset.windowChrome; true');
 
   const read = `(() => { const el = document.querySelector('.chat-messages');
     return { top: Math.round(el.scrollTop), gap: Math.round(el.scrollHeight - el.clientHeight - el.scrollTop),

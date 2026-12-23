@@ -331,6 +331,46 @@ test('terminal: active cap checked before spawn, exit frees slots and shutdown d
   assert.throws(() => new TerminalManager(0), RangeError);
 });
 
+test('terminal: normal PowerShell exit frees ConPTY I/O once without killing the finished process', async () => {
+  const { TerminalManager, terminals } = terminalFixture();
+  const manager = new TerminalManager();
+  manager.create('.', 'powershell');
+  const disposed = [];
+  terminals[0]._agent = {
+    _useConpty: true,
+    _conoutSocketWorker: { dispose: () => disposed.push('worker') },
+    _inSocket: { destroy: () => disposed.push('input') },
+    _outSocket: { destroy: () => disposed.push('output') },
+    _ptyNative: { kill: () => disposed.push('kill') }, _pty: 1,
+  };
+  terminals[0].exit({ exitCode: 0 });
+  await manager.shutdown();
+  assert.deepEqual(disposed.sort(), ['input', 'output', 'worker']);
+});
+
+test('terminal: a waiting reader wakes on output, abort or exit and releases listeners', async () => {
+  const { TerminalManager, terminals } = terminalFixture(); const manager = new TerminalManager(1);
+  const { id, cols, rows } = manager.create('.', 'powershell', { cols: 81, rows: 27 });
+  assert.deepEqual([cols, rows], [81, 27]);
+  const controller = new AbortController();
+  const { signal } = controller;
+  const first = manager.waitForOutput(id, 0, signal);
+  assert.equal(getEventListeners(signal, 'abort').length, 1);
+  terminals[0].data('\u001b[32mPS> ');
+  await first;
+  assert.equal(getEventListeners(signal, 'abort').length, 0);
+  await manager.waitForOutput(id, 0, signal); // output already pending
+  const { chunks, lastSeq } = manager.output(id, 0);
+  assert.deepEqual(chunks, [{ seq: 1, text: '\u001b[32mPS> ' }]);
+  const aborted = manager.waitForOutput(id, lastSeq, signal);
+  controller.abort(); await aborted;
+  assert.equal(getEventListeners(signal, 'abort').length, 0);
+  const done = manager.waitForOutput(id, lastSeq, new AbortController().signal);
+  terminals[0].exit({ exitCode: 0 }); await done;
+  assert.equal(manager.output(id, lastSeq).running, false);
+  await manager.shutdown();
+});
+
 test('terminal: oversized UTF-8 output, tiny chunks and ended history are bounded', () => {
   const { TerminalManager, terminals } = terminalFixture(); const manager = new TerminalManager(1);
   const info = manager.create('.');

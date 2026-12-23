@@ -63,8 +63,13 @@ test('real browser: reasoning, compaction and checkpoint glyphs share one grid',
 
   await cdp('Runtime.enable');
   await cdp('Page.enable');
+  // The mobile toolbar hides the compaction control. Measure the desktop
+  // glyphs at the 100% design scale, independent of the user's zoom default.
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/#login=${code}` });
   await wait("typeof currentSessionId !== 'undefined' && currentSessionId");
+  await evaluate("IexaUiScale.apply({ fontScale: 100, iconScale: 100 }, false); document.documentElement.dataset.motion = 'full'; true");
+  await wait("getComputedStyle(document.getElementById('contextCompactionBtn')).fontSize === '11px'");
 
   const glyphs = await evaluate(`(() => {
     const read = (button, selector) => {
@@ -127,6 +132,7 @@ test('real browser: reasoning, compaction and checkpoint glyphs share one grid',
   // A coloured level tints the label, not the glyph: every icon in the bar keeps
   // the same neutral ink so one pill can be highlighted without recolouring it.
   await evaluate("document.getElementById('thinkingLevelBtn').dataset.level = 'high'; true");
+  await evaluate("Promise.all(thinkingLevelBtn.getAnimations().map(a => a.finished)).then(() => true)");
   const high = await evaluate(`(() => {
     const btn = document.getElementById('thinkingLevelBtn');
     const probe = document.createElement('div');

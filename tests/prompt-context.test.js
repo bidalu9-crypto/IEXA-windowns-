@@ -91,3 +91,21 @@ test('diagnostic hook failure never blocks normal model calls', async t => {
   await runtime.run({ message: 'Normal request', tools: [], callbacks: { onTextDelta: noop, onThinkingDelta: noop, onToolCallStart: noop, onToolInputDelta: noop, onToolCallComplete: noop, onToolResult: noop, onUsage: noop, onContext: noop, onError: error => assert.fail(error), onDone: () => completed = true, onCancelled: () => assert.fail('cancelled') } });
   assert.equal(completed, true);
 });
+
+test('没有打开项目时，提示词照样写明工作根、授权根和「不需要先打开项目」', t => {
+  const root = fixture(t);
+  const second = path.join(root, 'extra-root');
+  fs.mkdirSync(second);
+  const prompt = buildSystemPrompt({
+    workspaceDir: root,
+    hasProject: true,
+    projectName: path.basename(root),
+    workspaceRoots: [root, second],
+  });
+  // 模型只会照着提示词办事：这里少一句，它就回一句「请先打开项目」。
+  assert.ok(prompt.includes('（项目：`' + path.basename(root) + '`）'), '工作根必须带项目名');
+  assert.match(prompt, /不需要用户先「打开项目」/);
+  assert.match(prompt, /直接开工/);
+  assert.ok(prompt.includes('`' + root + '`'), '授权根要逐个写出来');
+  assert.ok(prompt.includes('`' + second + '`'));
+});

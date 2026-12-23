@@ -101,51 +101,36 @@ test('real browser: a running session carries a travelling ring', { skip: !brows
   })()`);
   await wait(`document.querySelector('.session-item[data-id="${runningId}"]').classList.contains('is-running')`);
 
-  const ring = await evaluate(`(() => {
-    const item = document.querySelector('.session-item[data-id="${runningId}"]');
-    const style = getComputedStyle(item);
-    const layer = getComputedStyle(item, '::before');
+  const motion = await evaluate(`(() => {
+    const row = document.querySelector('.session-item[data-id="${runningId}"]');
+    const dot = row.querySelector('.session-running-dot');
+    const html = document.documentElement;
+    html.dataset.motion = 'full';
+    const full = getComputedStyle(dot).animationName;
+    const pulse = dot.getAnimations().find(a => a.animationName === 'session-running-pulse');
+    let first, middle;
+    if (pulse) {
+      pulse.pause();
+      pulse.currentTime = 0;
+      first = Number(getComputedStyle(dot).opacity);
+      pulse.currentTime = pulse.effect.getTiming().duration / 2;
+      middle = Number(getComputedStyle(dot).opacity);
+    }
+    html.dataset.motion = 'reduced';
     return {
-      hasGradient: layer.backgroundImage.includes('conic-gradient'),
-      mask: layer.webkitMaskImage || layer.maskImage,
-      radius: style.borderRadius,
-      overflow: style.overflow,
-      dot: !!item.querySelector('.session-running-dot'),
-      stillMarked: layer.backgroundImage !== 'none',
+      full, first, middle, reduced: getComputedStyle(dot).animationName,
+      visible: dot.getBoundingClientRect().width > 0,
+      radius: getComputedStyle(row).borderRadius,
+      idleRadius: getComputedStyle(document.querySelector('.session-item[data-id="${idleId}"]')).borderRadius,
     };
   })()`);
-  assert.equal(ring.hasGradient, true, 'the ring is a conic gradient');
-  assert.equal(ring.radius, '7px', 'the workbench shell narrows the pill to 7px');
-  assert.ok(['hidden', 'visible'].includes(ring.overflow));
-  assert.equal(ring.dot, true, 'the old running dot stays as a second cue');
+  assert.equal(motion.full, 'session-running-pulse');
+  assert.ok(motion.first > motion.middle, 'the visible dot pulses on its animation timeline');
+  assert.equal(motion.reduced, 'none', 'reduced motion keeps the dot still');
+  assert.equal(motion.visible, true, 'the static dot still marks the session');
+  assert.equal(motion.radius, motion.idleRadius, 'the running row keeps the ordinary row shape');
 
-  // `system` on this host resolves to no motion, so both branches are driven
-  // explicitly instead of trusting whatever the machine happens to prefer.
-  const animation = () => evaluate(`getComputedStyle(document.querySelector('.session-item[data-id="${runningId}"]'), '::before').animationName`);
-  await evaluate(`document.documentElement.setAttribute('data-motion', 'full'); true`);
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  assert.equal(await animation(), 'session-ring-spin', 'full motion sweeps the ring');
-  await evaluate(`document.documentElement.setAttribute('data-motion', 'reduced'); true`);
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  assert.equal(await animation(), 'none', 'reduced motion keeps the arc still');
-  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.session-item[data-id="${runningId}"]'), '::before').backgroundImage.includes('conic-gradient')`), true, 'the static arc still marks the session');
-
-  // With motion restored, two samples must differ: the angle is advancing.
-  // Under the parallel browser suite Chrome may throttle a background tab, so
-  // the page is brought forward and the angle is polled instead of sampled once.
-  await evaluate(`document.documentElement.setAttribute('data-motion', 'full'); true`);
-  await cdp('Page.bringToFront');
-  await new Promise((resolve) => setTimeout(resolve, 250));
-  const angle = () => evaluate(`getComputedStyle(document.querySelector('.session-item[data-id="${runningId}"]'), '::before').getPropertyValue('--session-ring-angle').trim()`);
-  const first = await angle();
-  let second = first;
-  for (let attempt = 0; attempt < 25 && second === first; attempt += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 120));
-    second = await angle();
-  }
-  assert.notEqual(first, second, 'the ring angle advances over time (' + first + ' -> ' + second + ')');
-
-  // Finishing removes the ring at once.
+  // Finishing removes the visible indicator at once.
   await evaluate(`(() => {
     const runtime = sessionRuntimes.get('${runningId}');
     runtime.isProcessing = false;

@@ -169,13 +169,22 @@ test('real browser: trajectory tab, composer docks and the folded turn card', { 
   await evaluate(`document.querySelector('[data-chat-view="conversation"]').click(); true`);
   await wait("document.getElementById('trajectoryView').hidden === true");
 
-  // The plan dock sits above the composer, collapsed with per-status counts.
+  // A completed turn can have a partial plan on disk. It must stay in history
+  // until a live task reports its own progress.
+  assert.equal(await evaluate("Boolean(document.querySelector('#planDock:not([hidden])'))"), false);
+  const planSteps = stored[1].toolCalls[0].result.todos;
+  await evaluate('IexaPlanDock.setTodos(currentSessionId, ' + JSON.stringify(planSteps) + ', { live: true })');
+
+  // The live plan dock sits above the composer, collapsed with per-status counts.
   const plan = await evaluate(`(() => {
     const dock = document.getElementById('planDock');
     if (!dock) return null;
     return {
       hidden: dock.hidden,
       text: dock.querySelector('.dock-progress')?.textContent || '',
+      current: dock.querySelector('.dock-current')?.textContent,
+      done: dock.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow'),
+      total: dock.querySelector('[role="progressbar"]')?.getAttribute('aria-valuemax'),
       listVisible: !dock.querySelector('.dock-list').hidden,
       inComposer: dock.parentElement?.id === 'composerDock',
     };
@@ -184,14 +193,66 @@ test('real browser: trajectory tab, composer docks and the folded turn card', { 
   assert.equal(plan.hidden, false);
   assert.equal(plan.inComposer, true);
   assert.match(plan.text, /已完成/);
+  assert.equal(plan.current, '改界面');
+  assert.equal(plan.done, '1');
+  assert.equal(plan.total, '3');
   assert.equal(plan.listVisible, false, 'plan starts collapsed');
+
+  // Measure the painted panel, including the glass edge from the screenshot.
+  const planLayout = () => evaluate(`(() => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const input = rect('.chat-input-area'), plan = rect('#planDock');
+    const meter = rect('#planDock .dock-meter');
+    return {
+      width: plan.width, ratio: plan.width / input.width,
+      center: (plan.left + plan.right - input.left - input.right) / 2,
+      gap: input.top - plan.bottom,
+      left: rect('#planDock .dock-lead').left - plan.left,
+      right: plan.right - rect('#planDock .dock-dismiss .ui-icon').right,
+      track: [meter.left - plan.left, plan.right - meter.right],
+      glass: getComputedStyle(document.getElementById('planDock')).borderTopStyle,
+      compact: rect('#planDock .dock-fraction').width > 0,
+    };
+  })()`);
+  const checkSpacing = box => {
+    const details = JSON.stringify(box);
+    assert.ok(Math.abs(box.center) < 1 && box.gap >= 7, details);
+    assert.ok(Math.min(box.left, box.right, ...box.track) >= 9, details);
+    assert.ok(Math.abs(box.track[0] - box.track[1]) < 1, details);
+  };
+  const initialGlass = await evaluate('document.documentElement.dataset.glass || "off"');
+  await evaluate("document.documentElement.dataset.glass = 'on'");
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1920, height: 900, deviceScaleFactor: 1, mobile: false });
+  await wait("innerWidth === 1920 && !document.getElementById('planDock').getAnimations().length");
+  const desktop = await planLayout();
+  checkSpacing(desktop);
+  assert.equal(desktop.glass, 'solid');
+  assert.ok(Math.abs(desktop.ratio - 640 / 780) < 0.002 && !desktop.compact, JSON.stringify(desktop));
 
   // Toggling opens the checklist, and the close button hides the dock.
   await evaluate(`document.querySelector('#planDock .dock-toggle').click(); true`);
   await wait("!document.querySelector('#planDock .dock-list').hidden");
   const items = await evaluate(`document.querySelectorAll('#planDock .dock-list-item').length`);
   assert.equal(items, 3);
+  await wait("document.querySelector('#planDock .dock-list').clientHeight > 20");
+  planSteps[1].status = 'completed';
+  planSteps[2].status = 'in_progress';
+  await evaluate('IexaPlanDock.setTodos(currentSessionId, ' + JSON.stringify(planSteps) + ', { live: true })');
+  await wait("document.querySelector('#planDock .dock-current').textContent === '跑测试'");
+  await wait("Math.abs(new DOMMatrix(getComputedStyle(document.querySelector('#planDock .dock-meter > span')).transform).a - 2/3) < 0.001");
+  const expanded = await planLayout();
+  checkSpacing(expanded);
+  assert.equal(expanded.width, desktop.width);
+  const scales = await evaluate('IexaUiScale.current()');
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: true });
+  await evaluate('IexaUiScale.apply({fontScale:180, iconScale:160}, false)');
+  await wait("innerWidth === 360 && document.querySelector('#planDock .dock-fraction').offsetWidth > 0");
+  const narrow = await planLayout();
+  checkSpacing(narrow);
+  assert.ok(narrow.compact && narrow.ratio < 1 && narrow.ratio > 0.85, JSON.stringify(narrow));
   await evaluate(`document.querySelector('#planDock .dock-dismiss').click(); true`);
+  await evaluate(`IexaUiScale.apply(${JSON.stringify(scales)}, false); document.documentElement.dataset.glass = ${JSON.stringify(initialGlass)}`);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await wait("document.getElementById('planDock').hidden === true");
 
   // A long turn-changes card is folded to its summary line by default.
@@ -230,6 +291,23 @@ test('real browser: trajectory tab, composer docks and the folded turn card', { 
   assert.equal(queue.rows, 3, 'three chips stay visible');
   assert.equal(queue.more, true, '+N more is offered');
   assert.equal(queue.transcriptBubbles, 0, 'nothing is added to the transcript');
+
+  // A new live plan above a queue keeps its own glass edge and width.
+  await evaluate(`document.documentElement.dataset.glass = 'on';
+    IexaPlanDock.setTodos(currentSessionId, [{ content: '检查消息队列', status: 'in_progress' }])`);
+  await wait("['planDock', 'queueDock'].every(id => !document.getElementById(id).getAnimations().length)");
+  const stacked = await evaluate(`(() => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const plan = rect('#planDock'), queue = rect('#queueDock'), input = rect('.chat-input-area');
+    document.querySelector('#planDock .dock-dismiss').click();
+    return {
+      separate: plan.width > 0 && plan.width < queue.width && queue.top - plan.bottom >= 5,
+      fullWidth: Math.abs(queue.width - input.width) < 1 && input.top - queue.bottom >= 7,
+      stable: rect('#queueDock').top === queue.top && rect('.chat-input-area').top === input.top,
+    };
+  })()`);
+  assert.deepEqual(stacked, { separate: true, fullWidth: true, stable: true });
+  await evaluate(`document.documentElement.dataset.glass = ${JSON.stringify(initialGlass)}`);
 
   // A tool call expands into the input/output/diff tabs instead of a raw block.
   const toolCard = await evaluate(`(() => {

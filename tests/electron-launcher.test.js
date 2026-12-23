@@ -1,6 +1,4 @@
-// start-electron.bat used to hand Electron off with `start "" …` and then wait two
-// seconds, so the console outlived the app whenever the batch was started from a
-// shell the user already had open. The launcher now owns that tail: it waits for a
+// Both Electron batch files hand the console lifetime to the launcher. It waits for a
 // real window, hides the console, and exits together with the app.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -10,17 +8,18 @@ const { spawnSync } = require('node:child_process');
 
 const root = path.join(__dirname, '..');
 const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
-const bat = read('start-electron.bat');
 const launcher = read('scripts/electron-launcher.ps1');
 
-test('the batch hands the tail to the launcher instead of detaching', () => {
-  assert.match(bat, /scripts\\electron-launcher\.ps1/, 'the launcher is invoked');
-  assert.match(bat, /-ElectronExe "%ELECTRON_EXE%" -AppDir "%APP_DIR%"/, 'both paths are passed');
-  assert.doesNotMatch(bat, /^start "" "%ELECTRON_EXE%"/m, 'no detached start');
-  assert.doesNotMatch(bat, /timeout \/t 2/, 'the two-second wait is gone');
-  // The failure path must still pause so a build error stays readable.
-  assert.match(bat, /:failed[\s\S]*pause/);
-});
+for (const filename of ['electron-build-start.bat', 'direct-electron.bat']) {
+  test(`${filename} hands the console to the launcher instead of detaching`, () => {
+    const bat = read(filename);
+    assert.match(bat, /scripts\\electron-launcher\.ps1/, 'the launcher is invoked');
+    assert.match(bat, /-ElectronExe "%ELECTRON_EXE%" -AppDir "%APP_DIR%"/, 'both paths are passed');
+    assert.doesNotMatch(bat, /^start "" "%ELECTRON_EXE%"/m, 'no detached start');
+    assert.doesNotMatch(bat, /timeout \/t 2/, 'the two-second wait is gone');
+    assert.match(bat, /\[FAILED\][\s\S]*pause/, 'the failure message stays readable');
+  });
+}
 
 test('the launcher hides only after the window exists', () => {
   const pollAt = launcher.indexOf('MainWindowHandle');

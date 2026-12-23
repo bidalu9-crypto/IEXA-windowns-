@@ -33,11 +33,11 @@ test('the list carries list semantics and a live summary', () => {
   assert.match(view, /aria-expanded/, 'the toggle exposes its state');
 });
 
-test('a finished plan is carried by the composer dock when history is restored', () => {
+test('restored plans only feed the composer dock when the session is still running', () => {
   assert.match(view, /options\.restored && done === items\.length/, 'restored plans start folded');
   assert.match(view, /if \(!panel\.dataset\.seeded\)/, 'a later live update cannot re-fold a plan');
-  assert.match(sessions, /IexaPlanDock\?\.setTodos\(id, window\.IexaPlanDock\.extractTodos\(msgs\)\)/,
-    'the restored plan feeds the dock above the composer');
+  assert.match(sessions, /IexaPlanDock\?\.setTodos\(id, window\.IexaPlanDock\.extractTodos\(msgs\), \{ live: targetRuntime\.isProcessing === true \}\)/,
+    'a historical plan must not revive an old progress indicator');
   assert.doesNotMatch(sessions, /renderTodoPlan\(el, todoPlan/,
     'the transcript must not repeat the plan the dock already shows');
 });

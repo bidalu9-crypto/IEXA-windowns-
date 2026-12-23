@@ -101,7 +101,7 @@ test('real browser: a long history mounts one window, at the bottom', { skip: !b
   assert.equal(mounted.total, 200, 'the whole conversation is still in memory');
   assert.ok(mounted.messages <= 61, 'only one window is in the DOM: ' + mounted.messages);
   assert.ok(mounted.startIndex > 0, 'the window starts past the first message: ' + mounted.startIndex);
-  assert.ok(mounted.spacerHeight > 0, 'the spacer reserves the unmounted height: ' + mounted.spacerHeight);
+  assert.equal(mounted.spacerHeight, 0, 'the anchor must not create blank space above the mounted window');
   assert.equal(mounted.atBottom, true, 'the first frame lands at the newest message');
   assert.equal(mounted.hydrating, false, 'the surface is revealed once mounted');
 
@@ -120,6 +120,6 @@ test('real browser: a long history mounts one window, at the bottom', { skip: !b
   })()`);
   assert.ok(earlier.startIndex < mounted.startIndex, 'an older chunk was grafted');
   assert.ok(earlier.messages > mounted.messages, 'more messages are mounted now: ' + earlier.messages);
-  assert.ok(earlier.spacerHeight < mounted.spacerHeight, 'the spacer shrank with the window');
+  assert.equal(earlier.spacerHeight, 0, 'loading earlier history must not insert an empty scroll region');
   assert.equal(earlier.keptPosition, true, 'the reader stays on the content they were reading');
 });

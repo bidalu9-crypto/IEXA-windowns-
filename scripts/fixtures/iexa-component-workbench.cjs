@@ -5,8 +5,10 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { workspaceDialogs } = require('../helpers/workspace-dialogs.cjs');
 
 async function runWorkbench(h) {
+  const dialogs = workspaceDialogs(h);
   const q = JSON.stringify;
   const project = h.report.fixture.project;
   assert.ok(project && path.resolve(project).startsWith(path.resolve(h.fixture) + path.sep), 'Owned fixture project');
@@ -39,28 +41,6 @@ async function runWorkbench(h) {
     await waitText('#chatMessages', expected, 22000);
     await h.until(async () => !(await visible('#stopBtn')) && await visible('#sendBtn'), 'Chat finishes', 22000);
   }
-  async function workbench(view) {
-    await conversation();
-    await click(`[data-workbench-view="${view}"]`);
-    await shown(view === 'files' ? '#filesList' : '#' + view + 'Panel');
-  }
-  async function more(button) {
-    if (!(await visible('#' + button))) {
-      if (['ideRun', 'ideStop', 'ideRestart', 'ideTasks', 'ideRunTask'].includes(button)) await click('#ideRunMenu');
-      else await click('#ideMoreMenu');
-    }
-    await shown('#' + button);
-    await click('#' + button);
-  }
-  async function ideFile(file) {
-    await workbench('ide');
-    if (!(await visible('#ideTree'))) await click('#ideViewFiles');
-    const selector = '#ideTree [data-path=' + q(file) + ']';
-    await shown(selector);
-    await click(selector);
-    await shown('#ideMonaco');
-    await waitText('#ideEditorPath', file);
-  }
   const attempt = async (name, fn) => {
     await h.check('Workbench / ' + name, fn);
     // A failed assertion must not leave a fixture modal masking the next
@@ -71,8 +51,8 @@ async function runWorkbench(h) {
       if (await visible('#archiveManagerDialog .archive-close')) await click('#archiveManagerDialog .archive-close');
       if (await visible('dialog.iexa-app-dialog[open] .iexa-app-dialog-actions button:not(.btn-primary)')) await click('dialog.iexa-app-dialog[open] .iexa-app-dialog-actions button:not(.btn-primary)');
       if (await visible('#codePreviewClose')) await click('#codePreviewClose');
-      if (await visible('#ideMoreMenuPopup')) await click('#ideMoreMenu');
-      if (await visible('#ideRunMenuPopup')) await click('#ideRunMenu');
+      await dialogs.closeProject();
+      await dialogs.closeTerminal();
       if (await visible('#textContextMenu')) await key('#chatInput', 'ESC');
       if (await visible('.share-menu')) await click('#chatInput');
     } catch (error) {
@@ -100,7 +80,8 @@ async function runWorkbench(h) {
     return { id: sessionId, title: token };
   });
   await attempt('session search and clear return actual matching conversation', async () => {
-    await type('#searchInput', token);
+    if (await read("document.getElementById('sidebarSearch').inert")) await click('#sidebarSearchToggle');
+    await shown('#searchInput'); await type('#searchInput', token);
     await waitText('#searchResults', token);
     const hits = await read("Array.from(document.querySelectorAll('#searchResults .search-result-item')).map(e=>({id:e.dataset.uiArg,text:e.textContent}))");
     assert.ok(hits.some(item => item.id === sessionId));
@@ -316,8 +297,8 @@ async function runWorkbench(h) {
     await type('#chatInput', '');
     return { nativeReceipt, attachments: 0 };
   });
-  await attempt('Files tab reads project file and closes preview', async () => {
-    await workbench('files'); await shown('#filesList [data-path="note.txt"]');
+  await attempt('project dialog reads a file and closes its preview', async () => {
+    await dialogs.openProject(); await shown('#filesList [data-path="note.txt"]');
     await click('#filesList [data-path="note.txt"]');
     await shown('#filesPreview[data-open="true"] .code-preview-body');
     await waitText('#filesPreview .code-preview-body', 'COMPONENT_FILE_ORIGINAL');
@@ -325,122 +306,42 @@ async function runWorkbench(h) {
     const preview = await text('#filesPreview .code-preview-body');
     await click('#codePreviewClose'); await gone('#filesPreview');
     await click('#filesRefreshBtn');
-    return { preview, projectPath: await text('#filesPath') };
+    const projectPath = await read("document.getElementById('filesPanelTitle').title");
+    assert.equal(path.resolve(projectPath), path.resolve(project));
+    return { preview, projectPath };
   });
   await attempt('file context menu exposes real file actions and closes', async () => {
-    await workbench('files'); await shown('#filesList [data-path="note.txt"]');
+    await dialogs.openProject(); await shown('#filesList [data-path="note.txt"]');
     await h.selectorAction('click', '#filesList [data-path="note.txt"]', { button: 'right' });
     await shown('#filesContextMenu');
     const actions = await read("Array.from(document.querySelectorAll('#filesContextMenu [data-action]')).filter(e=>!e.hidden&&getComputedStyle(e).display!=='none').map(e=>({action:e.dataset.action,text:e.textContent}))");
     assert.ok(actions.length >= 3);
-    await click('[data-workbench-view="files"]'); await gone('#filesContextMenu');
+    await click('#workspaceSearchInput'); await gone('#filesContextMenu');
     return { file: 'note.txt', actions };
   });
   await attempt('project Search returns real file and line result', async () => {
-    await workbench('search'); await type('#workspaceSearchInput', 'COMPONENT_FILE_ORIGINAL');
+    await dialogs.openProject(); await type('#workspaceSearchInput', 'COMPONENT_FILE_ORIGINAL');
     await shown('#workspaceSearchResults .workspace-search-result');
     const results = await read("Array.from(document.querySelectorAll('#workspaceSearchResults .workspace-search-result')).map(e=>({path:e.dataset.path,text:e.textContent}))");
     assert.ok(results.some(r => r.path === 'note.txt' && r.text.includes('COMPONENT_FILE_ORIGINAL')));
-    await click('#workspaceSearchResults .workspace-search-result');
+    await click('#workspaceSearchResults .workspace-search-result[data-path="note.txt"]');
+    await waitText('#filesPreview .code-preview-body', 'COMPONENT_FILE_ORIGINAL');
+    assert.equal(await text('#codePreviewName'), 'note.txt');
+    await click('#codePreviewClose'); await gone('#filesPreview');
+    await type('#workspaceSearchInput', ''); await shown('#filesList [data-path="note.txt"]');
     return { results };
   });
-  await attempt('Git tab opens real diff, stages and unstages fixture change', async () => {
-    await workbench('git');
-    assert.ok(fs.existsSync(path.join(project, '.git')), 'Fixture has a real isolated Git repository');
-    await shown('#gitBranchSelect'); await shown('#gitPanel .git-file');
-    const status = await text('#gitPanel');
-    const changed = await read("document.querySelector('#gitPanel .git-file')?.dataset.path");
-    assert.ok(changed);
-    const row = '#gitPanel .git-file[data-path=' + q(changed) + ']';
-    await click(row + ' .git-file-path'); await shown('#gitDiffHost .git-diff');
-    const diff = await text('#gitDiffHost'); assert.ok(diff.includes(changed));
-    await click('#gitDiffHost .git-diff-close');
-    await click(row + ' [data-git-action="stage"]');
-    await shown(row + ' [data-git-action="unstage"]');
-    await click(row + ' [data-git-action="unstage"]');
-    await shown(row + ' [data-git-action="stage"]');
-    return { repository: true, changed, status: status.slice(0, 1600), diff: diff.slice(0, 800) };
-  });
-  await attempt('Terminal creates real shell, runs receipt command and stops it', async () => {
-    await workbench('terminal');
-    await h.selectSelector('#terminalShell', 'cmd');
-    await click('#terminalNewBtn'); await shown('#terminalTabs .terminal-tab');
-    const command = `node -e "require('fs').writeFileSync('component-terminal-receipt.txt','${token}');console.log('COMPONENT_TERMINAL_OK')"`;
-    await type('#terminalCommand', command); await click('#terminalRunBtn');
-    await waitText('#terminalOutput', 'COMPONENT_TERMINAL_OK');
+  await attempt('Terminal opens PowerShell, accepts Enter and exits from the prompt', async () => {
+    await dialogs.openTerminal();
+    const input = '#terminalOutput .xterm-helper-textarea';
+    await waitText('#terminalOutput .xterm-rows', 'PS ');
+    const command = `Set-Content -NoNewline -Encoding ASCII -Path component-terminal-receipt.txt -Value '${token}'`;
+    await type(input, command); await key(input, 'ENTER');
     await h.until(() => fs.existsSync(path.join(project, 'component-terminal-receipt.txt')), 'Independent terminal disk receipt');
     assert.equal(fs.readFileSync(path.join(project, 'component-terminal-receipt.txt'), 'utf8'), token);
-    await click('#terminalInterruptBtn'); await click('#terminalStopBtn');
-    await h.until(() => read("Array.from(document.querySelectorAll('#terminalTabs .terminal-tab')).every(e=>e.classList.contains('ended'))"), 'Terminal exited');
-    return { command, receipt: token, output: (await text('#terminalOutput')).slice(-2000) };
-  });
-  await attempt('IDE opens real Monaco file with run/more menu controls', async () => {
-    await ideFile('example.js');
-    await click('#ideRunMenu'); await shown('#ideRunMenuPopup');
-    const run = await text('#ideRunMenuPopup');
-    await click('#ideRunMenu'); await click('#ideMoreMenu'); await shown('#ideMoreMenuPopup');
-    const moreMenu = await text('#ideMoreMenuPopup');
-    assert.ok(await visible('#ideSave'));
-    await click('#ideMoreMenu');
-    assert.ok((await text('#ideMonaco')).includes('COMPONENT_NODE_RUN'));
-    return { run, more: moreMenu, editorPath: await text('#ideEditorPath') };
-  });
-  await attempt('IDE desktop typing and Save persist exact JavaScript bytes', async () => {
-    await ideFile('example.js');
-    const program = `console.log('COMPONENT_IDE_RUN_${token}');\nrequire('fs').writeFileSync('component-ide-receipt.txt','${token}');\n`;
-    await click('#ideMonaco .monaco-editor');
-    await key('#ideMonaco .monaco-editor', ['CTRL', 'A']);
-    // Parent harness must type into the focused Monaco editor through the
-    // DesktopAgent; this does not call Monaco.setValue or dispatch DOM events.
-    await h.selectorAction('insert_text', '#ideMonaco .monaco-editor', { text: program, replace: false });
-    await key('#ideMonaco .monaco-editor', ['CTRL', 'S']);
-    await h.until(() => fs.readFileSync(path.join(project, 'example.js'), 'utf8').replace(/\r\n/g, '\n') === program, 'Exact Monaco disk save');
-    assert.ok((await text('#ideMonaco')).includes('COMPONENT_IDE_RUN_'));
-    return { file: 'example.js', bytes: Buffer.byteLength(program), disk: fs.readFileSync(path.join(project, 'example.js'), 'utf8') };
-  });
-  await attempt('IDE Run confirmation executes saved JavaScript and records disk output', async () => {
-    await ideFile('example.js'); await click('#ideRunFile');
-    await shown('dialog.iexa-app-dialog[open]');
-    const confirmation = await text('dialog.iexa-app-dialog[open]');
-    const confirmedDirectory = confirmation.match(/工作目录：[ \t]*([^\r\n]+)/)?.[1]?.trim();
-    assert.ok(confirmedDirectory, 'Run confirmation exposes actual working directory');
-    const canonical = directory => fs.realpathSync.native(directory).replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
-    assert.equal(canonical(confirmedDirectory), canonical(project), 'Confirmed working directory resolves to the owned project');
-    await click('dialog.iexa-app-dialog[open] .btn-primary');
-    await waitText('#ideTaskOutput', 'COMPONENT_IDE_RUN_' + token, 22000);
-    await h.until(() => fs.existsSync(path.join(project, 'component-ide-receipt.txt')), 'IDE disk receipt');
-    assert.equal(fs.readFileSync(path.join(project, 'component-ide-receipt.txt'), 'utf8'), token);
-    const status = await text('#ideTaskStatus'); assert.ok(status.includes('0'));
-    await h.screenshot('workbench-ide-execution');
-    if (await visible('#ideTaskStop')) await click('#ideTaskStop');
-    return { confirmation, status, receipt: token };
-  });
-  await attempt('IDE expand, code search, Problems and output tabs remain interactive', async () => {
-    await ideFile('example.js'); await click('#ideExpand');
-    assert.equal(await read("document.getElementById('ideExpand').getAttribute('aria-expanded')"), 'true');
-    await more('ideFind'); await shown('#ideMonaco .find-widget');
-    await key('#ideMonaco .monaco-editor', 'ESC');
-    await click('#ideErrorsTab');
-    const problems = await text('#ideLogs');
-    await click('#ideLogTab');
-    await click('#ideLogsClear');
-    await click('#ideExpand');
-    assert.equal(await read("document.getElementById('ideExpand').getAttribute('aria-expanded')"), 'false');
-    return { problems: problems.slice(0, 1000), collapsed: true };
-  });
-  await attempt('IDE static preview starts from real saved index and Stop releases server', async () => {
-    await ideFile('index.html'); await more('ideRun');
-    await h.until(() => read("document.getElementById('ideServerStatus')?.dataset.state==='running'"), 'Static preview running', 16000);
-    const url = await value('#idePreviewURL');
-    assert.match(url, /^http:\/\/127\.0\.0\.1:/);
-    const loaded = await fetch(url, { signal: AbortSignal.timeout(8000) });
-    const response = { status: loaded.status, text: await loaded.text() };
-    assert.equal(response.status, 200); assert.ok(response.text.includes('COMPONENT_PREVIEW_RECEIPT'));
-    await click('#ideViewPreview'); await shown('#idePreviewViewport');
-    await more('ideStop');
-    await h.until(() => read("document.getElementById('ideServerStatus')?.dataset.state==='stopped'"), 'Static preview stopped');
-    await click('#ideViewCode');
-    return { url, httpStatus: response.status, marker: 'COMPONENT_PREVIEW_RECEIPT' };
+    await type(input, 'exit'); await key(input, 'ENTER');
+    await shown('#terminalStatus');
+    return { command, receipt: token, output: (await text('#terminalOutput .xterm-rows')).slice(-2000) };
   });
   await conversation();
   await h.screenshot('workbench-final');

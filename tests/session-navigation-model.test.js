@@ -26,7 +26,7 @@ function fixture(t, initial, activeId = initial[0]?.id || '') {
     <div id="modelSelectorMenu"><div id="modelSelectorList"></div></div>
     <span id="modelBarHint"></span><div id="sessionsList"></div>
     <button id="newSessionBtn"></button><textarea id="chatInput"></textarea>
-    <div id="chatMessages"></div>
+    <div id="view-chat"><div class="chat-container"><div id="chatMessages"></div></div></div>
   </body>`, { url: 'http://localhost', runScripts: 'outside-only' });
   t.after(() => dom.window.close());
   const w = dom.window;
@@ -71,7 +71,8 @@ function fixture(t, initial, activeId = initial[0]?.id || '') {
       currentSessionId=visibleSessionId=id;
       await refreshModelSelector();
     };
-    window.IexaSessionView.detachVisible=()=>{visibleSessionId=''};
+    // The real view is installed at app startup, which this fixture skips.
+    window.IexaSessionView = { detachVisible: () => { visibleSessionId = ''; } };
     window.IexaDialogs={confirm:async()=>true};
   `);
   w.sessionsCache = copy(initial);
@@ -175,6 +176,32 @@ async function assertClean(f) {
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(f.errors, [], 'production paths complete without swallowed exceptions');
 }
+
+test('the ChatGPT background follows the bound model even on shared gateways', async t => {
+  const { w } = fixture(t, [bound('chat'), bound('other', 'natural'), bound('blank', 'agent', { modelSelectionRequired: true })]);
+  const chat = w.document.querySelector('.chat-container');
+  const shown = () => chat.classList.contains('has-chatgpt-background');
+  const paint = model => w.paintModelSelector({ activeProfileId: 'agent', profiles: [
+    { id: 'agent', provider: 'custom', model },
+    { id: 'natural', name: 'ChatGPT', provider: 'openai', model: 'deepseek-chat' },
+  ] });
+  for (const model of ['GPT-4o', 'openai/gpt-5.1', 'gpt-6.3-astra', 'chatgpt-4o-latest', 'o1', 'o3-mini', 'openai/o4-mini']) {
+    paint(model);
+    assert.equal(shown(), true, model);
+  }
+  for (const model of ['qwen3', 'gpt-image-1', 'notgpt-4', 'claude-sonnet-4', '']) {
+    paint(model);
+    assert.equal(shown(), false, model);
+  }
+  // A stream can still be updating a different currentSessionId in the background.
+  for (const id of ['chat', 'other', 'chat', 'blank', 'chat']) {
+    w.visibleSessionId = id;
+    paint('gpt-5');
+    assert.equal(shown(), id === 'chat', id);
+  }
+  w.paintModelSelector({ profiles: [] });
+  assert.equal(shown(), false);
+});
 
 test('real cached switchSession repairs cross-mode navigation and paints the visible binding', async t => {
   const f = fixture(t, [bound('agent-current'), bound('natural-cached', 'natural', { natural: true })]);

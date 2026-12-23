@@ -25,13 +25,13 @@ test('real browser: consistent icon controls, project routing, themes and real v
   await cdp('Page.navigate',{url:`http://127.0.0.1:${port}/#login=${code}`});
   await wait("typeof SafeMarkdown !== 'undefined' && document.body.dataset.mobileClient === 'desktop'");
 
-  await wait("currentSessionId && document.getElementById('shellAddProject')");
+  await wait("currentSessionId && document.getElementById('shellOpenProject')");
   const artifact=path.resolve('.iexa-artifacts/plan-20260917-ui-review');fs.mkdirSync(artifact,{recursive:true});
   const project=path.join(dir,'IEXA-WIN');fs.mkdirSync(project);
   for(const name of ['src','scripts','tests','docs','desktop-agent','resources'])fs.mkdirSync(path.join(project,name));
   for(const [name,content] of [['package.json','{"name":"iexa-ui-fixture"}'],['README.md','# IEXA-WIN'],['example.ts','console.log("UI fixture");'],['notes.txt','Test fixture, not a user project.']])fs.writeFileSync(path.join(project,name),content);
   await evaluate(`openProjectPath(${JSON.stringify(project)})`);
-  await wait("document.querySelectorAll('.files-item').length === 10 && document.getElementById('shellProjectName').textContent==='IEXA-WIN'");
+  await wait("document.querySelectorAll('.files-item').length === 10 && document.getElementById('filesPanelTitle').textContent==='IEXA-WIN'");
   await evaluate(String.raw`(()=>{
     document.documentElement.dataset.motion='full';
     document.querySelector('.welcome')?.remove();
@@ -40,7 +40,9 @@ test('real browser: consistent icon controls, project routing, themes and real v
     window.__projectPickCount=0;
   })()`);
   await evaluate(`window.iexaDesktop={pickFolder:async()=>{window.__projectPickCount++;return ${JSON.stringify(project)};}}`);
-  const ids=['shellAddProject','filesOpenBtn','filesRefreshBtn','filesCloseProjectBtn','newSessionBtn','archiveManagerBtn'];
+  await evaluate("document.getElementById('shellOpenProject').click();true");
+  await wait("document.getElementById('projectDialog').open && !document.getElementById('projectDialog').getAnimations().length");
+  const ids=['projectDialogClose','filesOpenBtn','filesRefreshBtn','filesCloseProjectBtn'];
   const measurements={};
   async function geometry(){return evaluate(`Object.fromEntries(${JSON.stringify(ids)}.map(id=>{
     const el=document.getElementById(id),icon=el.querySelector('svg'),b=el.getBoundingClientRect(),i=icon.getBoundingClientRect(),s=getComputedStyle(el),v=getComputedStyle(icon);
@@ -59,39 +61,70 @@ test('real browser: consistent icon controls, project routing, themes and real v
       assert.ok(Math.abs(m.dx)<.1 && Math.abs(m.dy)<.1,`${id} must be optically centered`);
       assert.equal(m.stroke,'1.75px');assert.equal(m.fill,'none');assert.ok(m.label);assert.equal(m.inside,true);
     }
-    assert.equal(values.shellAddProject.color,values.filesOpenBtn.color);
+    assert.equal(values.filesRefreshBtn.color,values.filesOpenBtn.color);
     await shot('chat-'+theme);
     await mouse('filesOpenBtn');await new Promise(r=>setTimeout(r,180));
     const hovered=(await geometry()).filesOpenBtn;assert.notEqual(hovered.background,values.filesOpenBtn.background);assert.equal(hovered.transform,'none');
     await shot('toolbar-hover-'+theme);
     await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:500,y:300});
   }
+  await evaluate("document.getElementById('projectDialogClose').click();true");
   // Existing settings controls keep their native behavior and share the same surfaces.
   await evaluate("document.querySelector('[data-view=\"settings\"]').click();showProfileEditor()");
   for(const theme of ['light','dark']){
     await evaluate(`document.documentElement.dataset.theme='${theme}'`);
-    const form=await evaluate(`(()=>{const input=document.getElementById('profileEditorName'),select=document.getElementById('profileEditorProvider'),box=document.getElementById('profileEditorFastMode');return {input:getComputedStyle(input).borderRadius,select:getComputedStyle(select).borderRadius,inputHeight:input.getBoundingClientRect().height,selectHeight:select.getBoundingClientRect().height,checkbox:box.getBoundingClientRect().width,background:getComputedStyle(input).backgroundColor,selectBackground:getComputedStyle(select).backgroundColor};})()`);
+    const form=await evaluate(`(()=>{const input=document.getElementById('profileEditorName'),select=document.getElementById('profileEditorProvider'),box=document.getElementById('profileEditorFastMode');return {input:getComputedStyle(input).borderRadius,select:getComputedStyle(select).borderRadius,inputHeight:input.getBoundingClientRect().height,selectHeight:select.getBoundingClientRect().height,checkbox:box.getBoundingClientRect().width/(box.currentCSSZoom||1),background:getComputedStyle(input).backgroundColor,selectBackground:getComputedStyle(select).backgroundColor};})()`);
     assert.equal(form.input,'9px');assert.equal(form.select,'9px');
     // Chromium reports fractional layout boxes (39.9999 for a 40px control), so
     // compare against the design value with a subpixel tolerance instead of
     // demanding an exact float.
     assert.ok(form.inputHeight>=39.5,`input height ${form.inputHeight} in ${theme}`);
-    assert.ok(form.selectHeight>=39.5,`select height ${form.selectHeight} in ${theme}`);assert.equal(form.checkbox,18);assert.equal(form.background,form.selectBackground);
+    assert.ok(form.selectHeight>=39.5,`select height ${form.selectHeight} in ${theme}`);assert.ok(Math.abs(form.checkbox-18)<.1);assert.equal(form.background,form.selectBackground);
     assert.equal(await evaluate("(()=>{const input=document.getElementById('profileEditorModel').getBoundingClientRect(),button=document.getElementById('fetchModelsBtn').getBoundingClientRect();return Math.abs(input.top-button.top)<1 && input.right<button.left;})()"),true);
     measurements['form-'+theme]=form;await shot('settings-'+theme);
   }
   await evaluate("document.getElementById('profileEditorFastMode').click()");
   assert.equal(await evaluate("document.getElementById('profileEditorFastMode').checked"),true);
   await evaluate("hideProfileEditor();document.querySelector('[data-view=\"chat\"]').click()");
-  // Real pointer activation: all entry points invoke the original native picker once.
-  for(const id of ['shellAddProject','filesOpenBtn','shellProjectBtn']){
-    const before=await evaluate('window.__projectPickCount');await mouse(id,true);
-    await wait(`window.__projectPickCount===${before+1}`);await new Promise(r=>setTimeout(r,100));assert.equal(await evaluate('window.__projectPickCount'),before+1);
-  }
+  const categoryButton = await evaluate(`(() => {
+    const button = document.getElementById('shellNewCategory');
+    const rect = button.getBoundingClientRect();
+    const row = button.parentElement;
+    return { text: button.textContent.trim(), icons: button.children.length,
+      left: rect.left - row.getBoundingClientRect().left,
+      border: parseFloat(getComputedStyle(button).borderLeftWidth),
+      visible: rect.width > 0, oldEntry: !!document.getElementById('shellAddProject') };
+  })()`);
+  assert.equal(categoryButton.text, '新建分类');
+  assert.equal(categoryButton.icons, 0);
+  assert.ok(categoryButton.visible && categoryButton.border > 0 && Math.abs(categoryButton.left) < 1, JSON.stringify(categoryButton));
+  assert.equal(categoryButton.oldEntry, false);
+  await mouse('shellNewCategory', true);
+  await wait("document.querySelector('.iexa-app-dialog[open] input') === document.activeElement");
+  await cdp('Input.insertText', { text: '自定义分类' });
+  await evaluate("document.querySelector('.iexa-app-dialog[open] .btn-primary').click()");
+  await wait("[...document.querySelectorAll('.session-project-heading span')].some(el => el.textContent === '自定义分类')");
+  const folderGroup = await evaluate(`(() => {
+    const name = [...document.querySelectorAll('.session-project-heading span')].find(el => el.textContent === '自定义分类');
+    const heading = name.closest('button');
+    const group = heading.closest('.session-project-group');
+    const icons = [...heading.querySelectorAll('use')].map(use => use.getAttribute('href'));
+    heading.click();
+    return { icons, collapsed: heading.getAttribute('aria-expanded') === 'false',
+      actions: group.querySelectorAll('[data-category-rename], [data-category-delete]').length };
+  })()`);
+  assert.ok(folderGroup.icons.length > 0 && folderGroup.icons.every(icon => !icon.includes('folder')));
+  assert.equal(folderGroup.collapsed, true);
+  assert.equal(folderGroup.actions, 2);
+  await mouse('shellOpenProject',true);
+  await wait("document.getElementById('projectDialog').open && !document.getElementById('projectDialog').getAnimations().length");
+  assert.equal(await evaluate('window.__projectPickCount'),0);
+  await mouse('filesOpenBtn',true);
+  await wait('window.__projectPickCount===1');
   await evaluate("document.getElementById('filesOpenBtn').disabled=true");const picks=await evaluate('window.__projectPickCount');await mouse('filesOpenBtn',true);assert.equal(await evaluate('window.__projectPickCount'),picks);await evaluate("document.getElementById('filesOpenBtn').disabled=false");
   await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
-  await evaluate("document.getElementById('shellAddProject').focus()");
-  assert.equal(await evaluate("document.getElementById('shellAddProject').matches(':focus-visible')"),true);
+  await evaluate("document.getElementById('filesOpenBtn').focus()");
+  assert.equal(await evaluate("document.getElementById('filesOpenBtn').matches(':focus-visible')"),true);
   await shot('keyboard-focus-dark');
 
   // Long titles must ellipsize before the action strip, not squeeze/overlap it.
@@ -100,18 +133,26 @@ test('real browser: consistent icon controls, project routing, themes and real v
   for(const width of [1024,1175,1440]){
     await cdp('Emulation.setDeviceMetricsOverride',{width,height:839,deviceScaleFactor:1,mobile:false});
     await new Promise(r=>setTimeout(r,100));
-    const layout=await evaluate(`(()=>{const title=document.getElementById('filesPanelTitle'),r=title.getBoundingClientRect(),actions=document.querySelector('.files-panel-actions').getBoundingClientRect(),left=document.getElementById('shellProjectName'),lr=left.getBoundingClientRect(),chevron=document.querySelector('.project-row-chevron').getBoundingClientRect();return {titleRight:r.right,actionsLeft:actions.left,leftRight:lr.right,chevronLeft:chevron.left,overflow:document.documentElement.scrollWidth>innerWidth,ellipsis:getComputedStyle(title).textOverflow,leftEllipsis:getComputedStyle(left).textOverflow,title:title.title};})()`);
-    assert.ok(layout.titleRight<=layout.actionsLeft);assert.ok(layout.leftRight<=layout.chevronLeft);assert.equal(layout.overflow,false);assert.equal(layout.ellipsis,'ellipsis');assert.equal(layout.leftEllipsis,'ellipsis');assert.equal(layout.title,longName);
+    const layout=await evaluate(`(()=>{
+      const title=document.getElementById('filesPanelTitle'), r=title.getBoundingClientRect();
+      const actions=document.querySelector('.files-panel-actions').getBoundingClientRect();
+      const header=document.querySelector('.workbench-header');
+      return {titleRight:r.right,actionsLeft:actions.left,overflow:document.documentElement.scrollWidth>innerWidth,
+        ellipsis:getComputedStyle(title).textOverflow,project:header.querySelector('#shellOpenProject span').innerText,
+        lastTool:header.querySelector('#naturalChatBtn').getBoundingClientRect().right,
+        toggle:header.querySelector('#leftPanelToggle').getBoundingClientRect().left,
+        titleInHeader:header.textContent.includes(title.textContent)};
+    })()`);
+    assert.ok(layout.titleRight<=layout.actionsLeft);assert.ok(layout.lastTool<layout.toggle);assert.equal(layout.overflow,false);assert.equal(layout.ellipsis,'ellipsis');
+    assert.equal(layout.project,'项目');assert.equal(layout.titleInHeader,false);
     measurements['layout-'+width]=layout;
   }
   await evaluate("document.getElementById('filesPanelTitle').textContent='IEXA-WIN';document.documentElement.dataset.theme='light'");
   await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-  await evaluate("document.getElementById('mobileMenuBtn').click()");await new Promise(r=>setTimeout(r,200));
   assert.equal(await evaluate("document.documentElement.scrollWidth<=innerWidth"),true);
-  assert.equal(await evaluate("document.getElementById('shellAddProject').getBoundingClientRect().width"),36);
-  await shot('mobile-sidebar-light');
-  // Every category uses one outline use node, never the previous black fallback fill.
-  assert.equal(await evaluate("[...document.querySelectorAll('.file-type-icon svg')].every(svg=>svg.querySelectorAll('use').length===1&&getComputedStyle(svg).fill==='none')"),true);
+  assert.equal(await evaluate("document.querySelector('#shellOpenProject span').getBoundingClientRect().width > 0 && document.getElementById('shellOpenProject').getBoundingClientRect().height >= 32"),true);
+  await shot('mobile-project-light');
+  await wait("document.querySelectorAll('#filesList .project-file-icon').length===10 && [...document.querySelectorAll('#filesList .project-file-icon')].every(img=>img.naturalWidth>0)");
   fs.writeFileSync(path.join(artifact,'browser-ui-measurements.json'),JSON.stringify(measurements,null,2));
   assert.deepEqual(exceptions,[]);
   const close=cdp('Browser.close').catch(()=>{});await Promise.race([close,new Promise(r=>setTimeout(r,1000))]);

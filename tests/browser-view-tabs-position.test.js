@@ -74,12 +74,16 @@ test('real browser: the view switch stays at the top of the chat column', { skip
       const container = document.querySelector('#view-chat .chat-container');
       const tabs = document.getElementById('chatViewTabs');
       const messages = document.querySelector('.chat-messages-area');
-      const hero = document.querySelector('.welcome');
+      const header = document.querySelector('.workbench-header');
       const box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height) }; };
       return {
         welcome: document.getElementById('view-chat').classList.contains('is-welcome'),
         container: box(container),
+        header: box(header),
+        headerColor: getComputedStyle(header).backgroundColor,
         tabs: box(tabs),
+        goal: box(document.getElementById('goalBar')),
+        trajectory: box(document.getElementById('trajectoryView')),
         messages: box(messages),
         hero: box(document.querySelector('.welcome')),
         composer: box(document.querySelector('.chat-input-area')),
@@ -119,13 +123,36 @@ test('real browser: the view switch stays at the top of the chat column', { skip
   assert.ok(chat.tabs.top - chat.container.top <= 4,
     `chat: tabs ${chat.tabs.top} vs column ${chat.container.top}`);
 
-  // 3. The strip still switches views without moving house.
+  // 3. A goal may appear or change without separating the two navigation rows.
+  await evaluate(`applyThemePreference('dark', false); true`);
+  const checkGoal = (layout, pane) => {
+    assert.deepEqual(layout.tabs, chat.tabs, 'goal updates must leave the view switch in place');
+    assert.equal(layout.tabs.top, layout.header.bottom);
+    assert.ok(layout.goal.height > 0 && layout.goal.top >= layout.tabs.bottom, JSON.stringify(layout));
+    assert.ok(layout.goal.bottom <= pane.top, JSON.stringify(layout));
+    assert.equal(layout.headerColor, 'rgb(24, 24, 27)');
+  };
+  await evaluate(`renderGoalBanner({ objective: '检查对话布局', status: 'active' }); true`);
+  await wait("!document.getElementById('goalBar').getAnimations().length");
+  const active = await geometry();
+  checkGoal(active, active.messages);
+
+  // 4. The goal stays between the switch and the selected pane in both views.
   await evaluate(`document.querySelector('.chat-view-tab[data-chat-view="trajectory"]').click(); true`);
   await wait("!document.getElementById('trajectoryView').hidden");
+  await evaluate(`renderGoalBanner({ objective: '检查对话布局', status: 'done', notes: ['完成'] }); true`);
   const switched = await geometry();
   assert.ok(switched.tabs.top - switched.container.top <= 4, 'switching views must not shift the strip');
+  checkGoal(switched, switched.trajectory);
   await evaluate(`document.querySelector('.chat-view-tab[data-chat-view="conversation"]').click(); true`);
   await wait("document.getElementById('trajectoryView').hidden");
+  const returned = await geometry();
+  checkGoal(returned, returned.messages);
+  await evaluate(`document.getElementById('goalBarClear').click(); true`);
+  await wait("document.getElementById('goalBar').hidden");
+  const cleared = await geometry();
+  assert.deepEqual(cleared.tabs, chat.tabs);
+  assert.equal(cleared.messages.top, chat.messages.top);
 
   const chatShot = await cdp('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   fs.writeFileSync(path.join(artifact, 'conversation.png'), Buffer.from(chatShot.result.data, 'base64'));

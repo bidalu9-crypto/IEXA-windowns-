@@ -46,8 +46,10 @@ test('every sidebar destination refreshes its data', () => {
   assert.ok(block, 'VIEW_REFRESH is missing');
   // chat renders itself; appearance is filled at startup by
   // loadAppearanceSettings(); about is static markup with the version injected
-  // at boot. Everything else must reload when it is opened.
-  const SELF_LOADING = new Set(['chat', 'appearance', 'about']);
+  // at boot. The settings hub is static and BotsView owns its refresh.
+  assert.match(html, /id="view-settings-home"[\s\S]*?class="settings-home-grid"[\s\S]*?data-view="scheduled"/);
+  assert.match(read('services', 'BotsView.js'), /nav\.addEventListener\('click',[^\n]+refresh\(\)/);
+  const SELF_LOADING = new Set(['chat', 'appearance', 'about', 'settings-home', 'bots']);
   for (const view of views) {
     if (SELF_LOADING.has(view)) continue;
     assert.match(block[1], new RegExp(`['"]?${view}['"]?\\s*:`), `${view} has no refresh entry and would open empty`);

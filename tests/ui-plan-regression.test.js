@@ -3,7 +3,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { JSDOM } = require('jsdom');
-const { functions } = require('./helpers/transcript-harness.cjs');
 const root = path.resolve(__dirname, '..');
 function setup(t, html = '') {
   const dom = new JSDOM(`<html data-motion="full"><body>${html}</body></html>`, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost' });
@@ -51,28 +50,85 @@ test('reduced motion does not create reveal or send animations; full motion uses
   await new Promise(r => setTimeout(r, 30)); assert.equal(calls.length, 1); assert.match(calls[0][0][0].transform, /translate\(50px, 500px\)/); assert.equal(calls[0][0][1].transform, 'translate(0, 0) scale(1)');
 });
 
-test('sidebars toggle independently, persist all four combinations, and expand one side from focus mode', t => {
-  const w = setup(t, '<button id="leftPanelToggle"></button><button id="rightPanelToggle"></button><button id="chatFocusToggle"></button>');
-  const left = w.document.getElementById('leftPanelToggle'), right = w.document.getElementById('rightPanelToggle'), body = w.document.body;
-  w.document.getElementById('chatFocusToggle').onclick = () => body.classList.toggle('chat-focus-mode');
+test('the sidebar toggle keeps its label, visibility and single persisted preference in sync', t => {
+  const w = setup(t, '<button id="leftPanelToggle" data-i18n-aria="tip.hideSidebar"></button>');
+  const toggle = w.document.getElementById('leftPanelToggle');
+  const check = (shown, label) => {
+    assert.equal(w.document.body.classList.contains('left-panel-hidden'), !shown);
+    assert.equal(toggle.getAttribute('aria-expanded'), String(shown));
+    assert.equal(toggle.getAttribute('aria-label'), label);
+    assert.equal(toggle.title, label);
+  };
   w.IexaPanelVisibility.init();
-  left.click(); assert.equal(left.getAttribute('aria-expanded'), 'false'); assert.equal(right.getAttribute('aria-expanded'), 'true');
-  right.click(); assert.equal(left.getAttribute('aria-expanded'), 'false'); assert.equal(right.getAttribute('aria-expanded'), 'false');
-  left.click(); assert.equal(right.getAttribute('aria-expanded'), 'false'); assert.equal(left.getAttribute('aria-expanded'), 'true');
-  assert.deepEqual(JSON.parse(w.localStorage.getItem('iexa-panel-visibility')), { left: true, right: false });
-  right.click(); assert.deepEqual(JSON.parse(w.localStorage.getItem('iexa-panel-visibility')), { left: true, right: true });
-  body.classList.add('chat-focus-mode'); left.click(); assert.equal(left.getAttribute('aria-expanded'), 'true'); assert.equal(right.getAttribute('aria-expanded'), 'false');
+  check(true, '隐藏左侧栏');
+  assert.equal(w.localStorage.getItem('iexa-panel-visibility'), null);
+  toggle.click();
+  check(false, '展开左侧栏');
+  assert.deepEqual(JSON.parse(w.localStorage.getItem('iexa-panel-visibility')), { left: false });
+  w.IexaI18n.setLocale('en-US');
+  check(false, 'Show Left sidebar');
+  toggle.click();
+  check(true, 'Hide Left sidebar');
+  assert.deepEqual(JSON.parse(w.localStorage.getItem('iexa-panel-visibility')), { left: true });
 });
 
-test('sidebar state hydrates independently and works when local storage throws', t => {
-  const w = setup(t, '<button id="leftPanelToggle"></button><button id="rightPanelToggle"></button>');
-  w.localStorage.setItem('iexa-panel-visibility', '{"left":false,"right":true}'); w.IexaPanelVisibility.init();
-  assert.equal(w.document.getElementById('leftPanelToggle').getAttribute('aria-expanded'), 'false'); assert.equal(w.document.getElementById('rightPanelToggle').getAttribute('aria-expanded'), 'true');
-  Object.defineProperty(w, 'localStorage', { get() { throw new Error('blocked'); } });
-  w.document.getElementById('rightPanelToggle').click(); assert.equal(w.document.getElementById('rightPanelToggle').getAttribute('aria-expanded'), 'false');
+test('legacy visibility restores only the left choice, and blocked storage leaves the toggle usable', t => {
+  const html = '<button id="leftPanelToggle"></button>';
+  const w = setup(t, html);
+  w.localStorage.setItem('iexa-panel-visibility', '{"left":false,"right":false}');
+  w.IexaPanelVisibility.init();
+  assert.equal(w.document.body.className, 'left-panel-hidden');
+  const toggle = w.document.getElementById('leftPanelToggle');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  toggle.click();
+  assert.deepEqual(JSON.parse(w.localStorage.getItem('iexa-panel-visibility')), { left: true });
+  const blocked = setup(t, html);
+  Object.defineProperty(blocked, 'localStorage', { get() { throw new Error('blocked'); } });
+  blocked.IexaPanelVisibility.init();
+  const button = blocked.document.getElementById('leftPanelToggle');
+  assert.equal(button.getAttribute('aria-expanded'), 'true');
+  button.click();
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  assert.equal(blocked.document.body.classList.contains('left-panel-hidden'), true);
+});
+
+test('mobile menu opens just the navigation drawer and preserves desktop visibility', t => {
+  const w = setup(t, `<button id="leftPanelToggle"></button><button id="mobileMenuBtn"></button>
+    <button id="shellOpenProject"></button><div id="mobileDrawerBackdrop" hidden></div>`);
+  w.eval(fs.readFileSync(path.join(root, 'src/renderer/services/ShellLayout.js'), 'utf8'));
+  w.innerWidth = 390;
+  w.IexaPanelVisibility.init();
+  w.document.getElementById('leftPanelToggle').click();
+  w.initMobileDrawers();
+  const menu = w.document.getElementById('mobileMenuBtn');
+  const backdrop = w.document.getElementById('mobileDrawerBackdrop');
+  const check = open => {
+    assert.equal(w.document.body.classList.contains('mobile-sidebar-open'), open);
+    assert.equal(menu.getAttribute('aria-expanded'), String(open));
+    assert.equal(backdrop.hidden, !open);
+    assert.equal(w.document.body.classList.contains('left-panel-hidden'), true);
+    assert.deepEqual(JSON.parse(w.localStorage.getItem('iexa-panel-visibility')), { left: false });
+  };
+  w.document.getElementById('shellOpenProject').click();
+  check(false);
+  menu.click();
+  check(true);
+  backdrop.click();
+  check(false);
+  menu.click();
+  w.closeMobileDrawers();
+  check(false);
+  menu.click();
+  w.innerWidth = 760;
+  w.dispatchEvent(new w.Event('resize'));
+  check(true);
+  w.innerWidth = 761;
+  w.dispatchEvent(new w.Event('resize'));
+  check(false);
 });
 
 test('archive mutation sends the boolean flag, updates local list only on success', async t => {
+  const { functions } = require('./helpers/transcript-harness.cjs');
   const w = setup(t); let fail = false; const requests = [];
   Object.assign(w, { API_BASE: '', sessionsCache: [{ id: 's', title: 'old' }], renderSessionList: () => {}, IexaDialogs: { alert: async () => {} },
     fetch: async (url, init) => { requests.push({ url, init }); return { ok: !fail, json: async () => fail ? { error: 'failure' } : { session: { id: 's', title: 'old', archived: true } } }; } });

@@ -79,6 +79,10 @@ test('real browser: resume unlocks the composer and screenshots annotate', { ski
   await evaluate(`(() => {
     window.__realFetch = window.fetch;
     window.__continueBody = null;
+    // A paused turn already has a model. Its continuation is intercepted below.
+    const session = sessionsCache.find(item => item.id === currentSessionId);
+    session.modelSelectionRequired = false;
+    session.modelBinding = { profileId: 'resume-fixture' };
     window.fetch = async (input, init) => {
       if (String(input) === '/api/chat') {
         window.__continueBody = JSON.parse((init && init.body) || '{}');
@@ -113,7 +117,7 @@ test('real browser: resume unlocks the composer and screenshots annotate', { ski
   assert.equal(parked.shot, true, 'screenshot waits while parked');
 
   await evaluate("void resumeProcessing(); true");
-  await wait("document.getElementById('pausedBanner').hidden === true");
+  await wait("document.getElementById('pausedBanner').hidden === true && window.__continueBody");
   assert.equal(await evaluate("window.__continueBody && window.__continueBody.continueTurn"), true,
     'continuing asks the server to carry on from disk');
 
@@ -144,16 +148,17 @@ test('real browser: resume unlocks the composer and screenshots annotate', { ski
     const icon = b.querySelector('.voice-icon');
     const idleBorder = getComputedStyle(b).borderTopWidth;
     const idleFill = getComputedStyle(icon).fill;
+    const idleColor = getComputedStyle(b).color;
     b.classList.add('is-listening');
     // getComputedStyle returns a live declaration: read the strings before the
     // class is removed, otherwise every value reflects the idle state again.
     const listeningFill = getComputedStyle(icon).fill;
     const listeningFilter = getComputedStyle(icon).filter;
     b.classList.remove('is-listening');
-    return { border: idleBorder, idleFill, listeningFill, filter: listeningFilter };
+    return { border: idleBorder, idleFill, idleColor, listeningFill, filter: listeningFilter };
   })()`);
   assert.equal(voice.border, '0px', 'the circle is gone');
-  assert.equal(voice.idleFill, 'rgb(94, 94, 100)', 'idle keeps the plain icon colour');
+  assert.equal(voice.idleFill, voice.idleColor, 'idle keeps the plain icon colour');
   assert.match(voice.listeningFill, /voice-gradient/, 'listening paints the mic with the gradient');
   assert.match(voice.filter, /drop-shadow/, 'listening adds a soft bloom');
 

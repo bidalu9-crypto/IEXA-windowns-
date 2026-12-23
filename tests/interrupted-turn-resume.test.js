@@ -13,7 +13,7 @@ const startedAt = Date.now() - 60_000;
 fs.mkdirSync(path.join(workspace, '.iexa-sessions'), { recursive: true });
 fs.writeFileSync(path.join(workspace, '.iexa-sessions.json'), JSON.stringify({
   sessions: [{
-    id: sessionId, title: '修登录页', titleSource: 'message',
+    id: sessionId, title: '修登录页', titleSource: 'manual',
     created: startedAt, updated: startedAt, messageCount: 2, projectRoot: '', projectName: '无项目',
   }],
 }, null, 2), 'utf8');
@@ -74,11 +74,12 @@ test.before(async () => {
     }),
   });
   assert.equal(profile.status, 200, await profile.text());
-  await fetch(endpoint + `/api/sessions/${sessionId}`, {
-    method: 'PATCH',
+  const binding = await fetch(endpoint + `/api/sessions/${sessionId}/model`, {
+    method: 'PUT',
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ modelBinding: { profileId: 'resume-profile', provider: 'custom', model: 'fixture-model', contextWindow: 200000 } }),
+    body: JSON.stringify({ profileId: 'resume-profile' }),
   });
+  assert.equal(binding.status, 200, await binding.text());
 });
 
 test.after(async () => {

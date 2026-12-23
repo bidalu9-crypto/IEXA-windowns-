@@ -1,6 +1,7 @@
 'use strict';
 const path = require('node:path'), fs = require('node:fs'), assert = require('node:assert/strict');
 const { createHarness } = require('./helpers/desktop-component-harness.cjs');
+const { workspaceDialogs } = require('./helpers/workspace-dialogs.cjs');
 (async () => {
   const baseline = process.argv.includes('--baseline');
   const group = process.argv.find(a=>a.startsWith('--group='))?.slice(8) || (baseline ? 'baseline' : 'navigation');
@@ -14,8 +15,12 @@ const { createHarness } = require('./helpers/desktop-component-harness.cjs');
       await h.until(() => h.read("!isProcessing&&document.querySelector('.chat-messages').textContent.includes('COMPONENT_REPLY_OK')"), 'Real provider reply');
       assert.ok(h.report.providerRequests.some(r => r.prompt.includes('COMPONENT_DESKTOP_SEND'))); return { reply: 'COMPONENT_REPLY_OK', provider: 'local fixture' };
     });
-    await h.check('DesktopAgent opens iExA settings-and-extensions disclosure', async () => {
-      await h.click({ name: '设置与拓展' }); assert.equal(await h.read("document.querySelector('#sidebarMore').open"), true); return { open: true };
+    await h.check('DesktopAgent opens and closes the sidebar settings menu', async () => {
+      await h.clickSelector('#sidebarSettingsToggle');
+      await h.until(() => h.read("!document.querySelector('#sidebarSettings').hidden && document.querySelector('#sidebarSettingsToggle').getAttribute('aria-expanded') === 'true'"), 'Settings menu open');
+      await h.clickSelector('#sidebarSettingsToggle');
+      await h.until(() => h.read("document.querySelector('#sidebarSettings').hidden"), 'Settings menu closed');
+      return { opened: true, closed: true };
     });
     if (!baseline) {
       if (group === 'navigation' || group === 'all') {
@@ -26,11 +31,23 @@ const { createHarness } = require('./helpers/desktop-component-harness.cjs');
         }
       }
       if (['native','workbench','agent-features','overlays','crud','bots','window','all'].includes(group)) {
+        const dialogs = workspaceDialogs(h);
+        async function chooseProject(cancel) {
+          await h.nav('chat');
+          try {
+            await dialogs.openProject();
+            return await h.chooseNativePath(() => h.clickSelector('#filesOpenBtn'), cancel ? '' : h.report.fixture.project, { cancel });
+          } finally { await dialogs.closeProject(); }
+        }
         await h.check('Actual iExA native folder picker cancellation preserves current project', async () => {
-          await h.nav('chat'); return h.chooseNativePath(() => h.clickSelector('#shellAddProject'), '', { cancel: true });
+          const projectRoot = () => h.read("fetch('/api/project').then(r=>r.json()).then(p=>p.root || p.project?.root || '')");
+          const before = await projectRoot();
+          const evidence = await chooseProject(true);
+          assert.equal(await projectRoot(), before);
+          return evidence;
         });
         await h.check('Actual iExA native folder picker opens the fixture project', async () => {
-          const evidence = await h.chooseNativePath(() => h.clickSelector('#shellAddProject'), h.report.fixture.project);
+          const evidence = await chooseProject(false);
           const canonical = fs.realpathSync.native(h.report.fixture.project);
           const actual = await h.until(async () => { const p = await h.read("fetch('/api/project').then(r=>r.json())"); return path.resolve(p.root || p.project?.root || '') === path.resolve(canonical) && p; }, 'Chosen exact project registered');
           const listed = await h.read("fetch('/api/fs/list?path=.').then(async r=>({status:r.status,data:await r.json()}))"); assert.equal(listed.status, 200);

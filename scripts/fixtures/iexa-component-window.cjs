@@ -4,8 +4,10 @@
 // All changes use production DesktopAgent actions. DOM/native reads are oracles;
 // no BrowserWindow methods, synthetic system cursor or direct IPC is evaluated.
 const assert = require('node:assert/strict');
+const { workspaceDialogs } = require('../helpers/workspace-dialogs.cjs');
 
 async function runWindow(h) {
+  const dialogs = workspaceDialogs(h);
   const q = JSON.stringify, handle = Number(h.report.window.handle), pid = h.report.application.pid;
   const read = expression => h.read(expression);
   const click = selector => h.clickSelector(selector);
@@ -96,74 +98,54 @@ async function runWindow(h) {
     } finally { await activate(); await setExpanded(initialExpanded === 'true'); await waitBounds(before.bounds, 'Main window remains restored after minimize scenario'); }
   });
 
-  const layout = () => read("(()=>{const root=document.body,rect=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect(),s=getComputedStyle(e);return {width:r.width,height:r.height,display:s.display,visible:r.width>1&&r.height>1&&s.display!=='none'&&s.visibility!=='hidden'}};return {leftHidden:root.classList.contains('left-panel-hidden'),rightHidden:root.classList.contains('right-panel-hidden'),focused:root.classList.contains('chat-focus-mode'),leftExpanded:document.querySelector('#leftPanelToggle').getAttribute('aria-expanded'),rightExpanded:document.querySelector('#rightPanelToggle').getAttribute('aria-expanded'),focusPressed:document.querySelector('#shellFocusBtn').getAttribute('aria-pressed'),chatFocusPressed:document.querySelector('#chatFocusToggle').getAttribute('aria-pressed'),sidebar:rect('sidebar'),files:rect('filesPanel'),chat:rect('chatMessages'),tab:document.querySelector('.workbench-tab.active')?.dataset.workbenchView||'files'};})()");
-  async function normalLayout() {
-    if ((await layout()).focused) await click('#shellFocusBtn');
-    if ((await layout()).leftHidden) await click('#leftPanelToggle');
-    if ((await layout()).rightHidden) await click('#rightPanelToggle');
-    await shown('#sidebar'); await shown('#filesPanel');
+  const layout = () => read(`(() => {
+    const sidebar = document.getElementById('sidebar');
+    return {
+      hidden: document.body.classList.contains('left-panel-hidden'),
+      expanded: document.getElementById('leftPanelToggle').getAttribute('aria-expanded'),
+      visible: sidebar.getBoundingClientRect().width > 1 && getComputedStyle(sidebar).visibility !== 'hidden',
+      chatWidth: document.getElementById('chatMessages').getBoundingClientRect().width,
+    };
+  })()`);
+  async function setSidebar(show) {
+    if ((await layout()).hidden === show) await click('#leftPanelToggle');
+    return h.until(async () => {
+      const state = await layout();
+      return state.hidden === !show && state.visible === show && state.expanded === String(show) && state;
+    }, 'Sidebar visible: ' + show);
   }
-  async function restoreLayout(saved) {
-    if ((await layout()).focused) await click('#shellFocusBtn');
-    if ((await layout()).leftHidden !== saved.leftHidden) await click('#leftPanelToggle');
-    if ((await layout()).rightHidden !== saved.rightHidden) await click('#rightPanelToggle');
-    if ((await layout()).focused !== saved.focused) await click('#shellFocusBtn');
-    await h.until(async () => {
-      const actual = await layout(); return actual.leftHidden === saved.leftHidden && actual.rightHidden === saved.rightHidden && actual.focused === saved.focused;
-    }, 'Original shell panel visibility restored');
-  }
-  async function chat() {
-    await h.nav('chat');
-    if (await visible('[data-chat-view="conversation"]')) await click('[data-chat-view="conversation"]');
-    await shown('#chatInput');
-  }
-
-  await h.check('Window / actual left and right shell visibility toggles preserve the other pane', async () => {
+  await h.check('Window / left toolbar toggle hides and restores the sidebar', async () => {
     const saved = await layout();
     try {
-      await normalLayout(); await chat(); const before = await layout(); assert.ok(before.sidebar.visible && before.files.visible);
-      await click('#leftPanelToggle');
-      const left = await h.until(async () => { const state = await layout(); return state.leftHidden && !state.sidebar.visible && state.files.visible && state.leftExpanded === 'false' && state.rightExpanded === 'true' && state; }, 'Left shell toggle hides actual left panel only');
-      assert.ok(left.chat.width >= before.chat.width, 'Hiding left panel gives space to chat');
-      await click('#leftPanelToggle'); await shown('#sidebar');
-      await click('#rightPanelToggle');
-      const right = await h.until(async () => { const state = await layout(); return state.rightHidden && !state.files.visible && state.sidebar.visible && state.rightExpanded === 'false' && state.leftExpanded === 'true' && state; }, 'Right shell toggle hides actual right panel only');
-      await click('#rightPanelToggle'); await shown('#filesPanel');
-      const restored = await layout(); assert.ok(restored.sidebar.visible && restored.files.visible); await h.screenshot('window-independent-shell-panels');
-      return { before, leftHidden: left, rightHidden: right, restored, actions: ['left hide', 'left show', 'right hide', 'right show'] };
-    } finally { await restoreLayout(saved); }
+      await setSidebar(true);
+      await h.nav('chat'); await shown('#chatInput');
+      const before = await layout();
+      const hidden = await setSidebar(false);
+      assert.ok(hidden.chatWidth >= before.chatWidth, 'Chat keeps the available width');
+      await shown('#shellOpenProject'); await shown('#shellTerminalBtn');
+      const restored = await setSidebar(true);
+      await h.screenshot('window-sidebar-restored');
+      return { before, hidden, restored };
+    } finally { await setSidebar(!saved.hidden); }
   });
-
-  await h.check('Window / actual shell focus toggle hides both panels and restores chat layout', async () => {
-    const saved = await layout();
+  await h.check('Window / top-bar project button opens files and workspace search together', async () => {
     try {
-      await normalLayout(); await chat(); const before = await layout();
-      await click('#shellFocusBtn');
-      const focused = await h.until(async () => { const state = await layout(); return state.focused && !state.sidebar.visible && !state.files.visible && state.focusPressed === 'true' && state.chatFocusPressed === 'true' && state.leftExpanded === 'false' && state.rightExpanded === 'false' && state; }, 'Shell focus command hides both actual panes');
-      assert.ok(focused.chat.width > before.chat.width, 'Focus mode expands actual chat width'); await h.screenshot('window-actual-focus-layout');
-      await click('#shellFocusBtn');
-      const restored = await h.until(async () => { const state = await layout(); return !state.focused && state.sidebar.visible && state.files.visible && state.focusPressed === 'false' && state.chatFocusPressed === 'false' && state; }, 'Shell focus command restores actual side panes');
-      return { before, focused, restored, forwardedControl: 'shellFocusBtn -> actual chatFocusToggle click handler' };
-    } finally { await restoreLayout(saved); }
+      await dialogs.openProject();
+      await shown('#projectDialog #filesPanel #workspaceSearchInput');
+      assert.equal(await read("document.getElementById('terminalDialog').open"), false);
+      await h.screenshot('window-project-dialog');
+    } finally { await dialogs.closeProject(); }
+    return { files: true, search: true, closed: true };
   });
-
-  await h.check('Window / actual Files pane tabs switch exclusive rendered panels and restore selection', async () => {
-    const saved = await layout();
-    const selectors = { files: '#filesList', git: '#gitPanel', search: '#searchPanel', terminal: '#terminalPanel', ide: '#idePanel' }, receipts = [];
+  await h.check('Window / top-bar terminal button opens a separate terminal dialog', async () => {
     try {
-      await normalLayout(); await chat();
-      for (const tab of Object.keys(selectors)) {
-        await click('[data-workbench-view=' + q(tab) + ']'); await shown(selectors[tab]);
-        const actual = await read("({active:Array.from(document.querySelectorAll('.workbench-tab.active')).map(e=>e.dataset.workbenchView),panels:Object.fromEntries(['filesList','gitPanel','searchPanel','terminalPanel','idePanel'].map(id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();return [id,{visible:r.width>1&&r.height>1&&getComputedStyle(e).display!=='none',width:r.width,height:r.height}]}))})");
-        assert.deepEqual(actual.active, [tab]);
-        for (const [key, selector] of Object.entries(selectors)) assert.equal(actual.panels[selector.slice(1)].visible, key === tab, tab + ' has exactly its own actual rendered panel');
-        if (tab === 'search') await h.until(() => read("document.activeElement?.id==='workspaceSearchInput'"), 'Search tab focuses actual workspace search input');
-        if (tab === 'ide') await h.until(() => read("document.body.classList.contains('ide-active')"), 'IDE tab activates actual IDE layout');
-        receipts.push({ tab, ...actual });
-      }
-      await h.screenshot('window-actual-files-tabs');
-      return { receipts, restoredTab: saved.tab, scope: 'Actual tab selection/rendering; no terminal command, Git mutation or IDE task is started' };
-    } finally { await click('[data-workbench-view=' + q(saved.tab) + ']'); await shown(selectors[saved.tab]); await restoreLayout(saved); }
+      await dialogs.openTerminal();
+      await shown('#terminalDialog #terminalOutput .xterm-screen');
+      assert.equal(await read("document.getElementById('terminalDialogTitle').textContent"), 'PowerShell');
+      assert.equal(await read("document.getElementById('projectDialog').open"), false);
+      await h.screenshot('window-terminal-dialog');
+    } finally { await dialogs.closeTerminal(); }
+    return { terminal: true, closed: true };
   });
 
   async function edgeDrag(edge, delta) {

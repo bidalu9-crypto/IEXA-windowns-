@@ -28,7 +28,7 @@ test('real browser: model refresh lives inside the dropdown and keeps it open', 
       method: 'POST',
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        id: `menu-profile-${index}`, provider: 'custom', model: `fixture-model-${index}`,
+        id: `menu-profile-${index}`, provider: 'custom', model: index === 0 ? 'openai/gpt-4o' : `fixture-model-${index}`,
         apiKey: 'FIXTURE-KEY', baseURL: 'http://127.0.0.1:9/v1', contextWindow: 128000, maxOutputTokens: 512,
       }),
     });
@@ -79,7 +79,8 @@ test('real browser: model refresh lives inside the dropdown and keeps it open', 
 
   await cdp('Runtime.enable');
   await cdp('Page.enable');
-  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  // Desktop panels now expand to fit their content. Leave less room than ten rows.
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 520, deviceScaleFactor: 1, mobile: false });
   await cdp('Page.navigate', { url: `${endpoint}/#login=${code}` });
   await wait("typeof currentSessionId !== 'undefined' && currentSessionId && document.getElementById('modelSelectorLabel').textContent !== '— 尚未配置模型 —'");
 
@@ -141,4 +142,31 @@ test('real browser: model refresh lives inside the dropdown and keeps it open', 
   assert.equal(after.closeCount, 0, 'the menu never flashed closed');
   assert.equal(after.focused, true, 'focus stays on the refresh action');
   assert.ok(after.options >= 10, 'the list is rebuilt in place');
+
+  // Select from the refreshed list and verify the actual painted conversation layer.
+  const backdrop = () => evaluate(`(() => {
+    const pane = document.querySelector('#view-chat .chat-container');
+    const style = getComputedStyle(pane, '::before');
+    return { image: style.backgroundImage, opacity: Number(style.opacity), right: style.right,
+      bottom: style.bottom, pointerEvents: style.pointerEvents, position: style.backgroundPosition };
+  })()`);
+  const pick = async index => {
+    await evaluate(`document.querySelector('#modelSelectorList [data-id="menu-profile-${index}"]').click()`);
+    await wait(`activeSessionProfile()?.id === 'menu-profile-${index}' && modelSelector.ariaExpanded === 'false'`);
+  };
+  await pick(0);
+  const portrait = await backdrop();
+  assert.match(portrait.image, /chatgpt-background\.png/);
+  assert.ok(portrait.opacity > 0 && portrait.opacity < 1);
+  assert.equal(portrait.right, '0px');
+  assert.equal(portrait.bottom, '0px');
+  assert.equal(portrait.position, '100% 100%');
+  assert.equal(portrait.pointerEvents, 'none');
+  await evaluate(`document.querySelector('[data-chat-view="trajectory"]').click()`);
+  assert.equal((await backdrop()).image, 'none');
+  await evaluate(`document.querySelector('[data-chat-view="conversation"]').click()`);
+  assert.deepEqual(await backdrop(), portrait);
+  await evaluate("document.getElementById('modelSelector').click()");
+  await pick(1);
+  assert.equal((await backdrop()).image, 'none');
 });

@@ -1,183 +1,61 @@
-// DeepSeek Harness puts the workspace above the composer on the new-session
-// page. This runs the real app and checks that the same entry exists, that it
-// hands off to the existing project picker, and that it disappears once the
-// conversation starts.
+'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const { spawn } = require('node:child_process');
-const { once } = require('node:events');
-const { launchPage } = require('./helpers/browser-page');
+const fs = require('node:fs');
+const path = require('node:path');
+const { setTimeout: pause } = require('node:timers/promises');
+const { launchPage, client } = require('./helpers/browser-page');
+const { make, remove } = require('./helpers/temp-dir');
 const browser = process.env.IEXA_TEST_BROWSER || [
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-].find((file) => fs.existsSync(file));
+].find(file => fs.existsSync(file));
 
-test('real browser: the landing project chip lists and switches projects', { skip: !browser, timeout: 60000 }, async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iexa-hero-workspace-'));
+test('the standard welcome shows only the brand and title, with projects in the toolbar', { skip: !browser, timeout: 30000 }, async t => {
+  const dir = make('iexa-hero-workspace-');
   process.env.IEXA_WORKSPACE = path.join(dir, 'workspace');
   const backend = require('../dist/main/server');
   const server = await backend.startServer(0, false);
-  const port = server.address().port;
-  const code = backend.getServerCredentials(server).loginCode;
-
-
-  let socket;
   let page;
   t.after(async () => {
-    if (socket) { try { socket.close(); } catch { /* closed */ } }
-    if (page) await page.close();
+    await page?.close();
     server.closeAllConnections();
-    await new Promise((r) => server.close(r));
-    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch { /* windows lock */ }
+    await new Promise(resolve => server.close(resolve));
+    remove(dir);
   });
-
   page = await launchPage();
-  socket = page.socket;
-
-  let sequence = 0;
-  const waiting = new Map();
-  socket.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    const entry = waiting.get(message.id);
-    if (entry) { clearTimeout(entry.timer); waiting.delete(message.id); entry.resolve(message); }
-  };
-  function cdp(method, params = {}) {
-    return new Promise((resolve, reject) => {
-      const id = ++sequence;
-      const timer = setTimeout(() => { waiting.delete(id); reject(new Error('CDP timeout ' + method)); }, 8000);
-      waiting.set(id, { resolve, timer });
-      socket.send(JSON.stringify({ id, method, params }));
-    });
-  }
-  async function evaluate(expression) {
-    const result = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    if (result.result?.exceptionDetails) throw new Error(JSON.stringify(result.result.exceptionDetails));
-    return result.result?.result?.value;
+  const { send } = client(page.socket);
+  async function read(expression) {
+    const { result, error } = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (error || result.exceptionDetails) throw Error(JSON.stringify(error || result.exceptionDetails));
+    return result.result.value;
   }
   async function wait(expression) {
-    for (let index = 0; index < 120; index++) {
-      if (await evaluate(expression)) return;
-      await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 100; i++) {
+      if (await read(expression)) return;
+      await pause(60);
     }
-    throw new Error('UI condition timeout: ' + expression);
+    throw Error('Timeout: ' + expression);
   }
-
-  await cdp('Runtime.enable');
-  await cdp('Page.enable');
-  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/#login=${code}` });
-  await wait("typeof syncHeroWorkspace === 'function' && document.getElementById('view-chat')?.classList.contains('is-welcome')");
-  await new Promise((r) => setTimeout(r, 250));
-
-  // The chip only exists while the hero is up, and it sits on the composer column.
-  const base = await evaluate(`(() => {
-    const wrap = document.getElementById('heroWorkspace');
-    const chip = document.getElementById('heroWorkspaceChip');
-    const card = document.querySelector('.chat-input-area').getBoundingClientRect();
-    const box = chip.getBoundingClientRect();
-    const style = getComputedStyle(wrap);
-    return {
-      visible: style.display !== 'none',
-      label: document.getElementById('heroWorkspaceLabel').textContent,
-      state: chip.dataset.state,
-      expanded: chip.getAttribute('aria-expanded'),
-      hasPopup: chip.getAttribute('aria-haspopup'),
-      offset: Math.round(box.left - card.left),
-      gap: Math.round(card.top - box.bottom),
-      height: Math.round(box.height),
-    };
-  })()`);
-  assert.equal(base.visible, true, 'the chip is part of the landing');
-  assert.equal(base.label, '打开项目文件夹');
-  assert.equal(base.state, 'empty');
-  assert.equal(base.expanded, 'false');
-  assert.equal(base.hasPopup, 'menu');
-  assert.equal(base.offset, 8, 'the chip is inset from the card edge, like the reference');
-  assert.ok(base.gap >= 4 && base.gap <= 12, 'the chip sits just above the card: ' + base.gap);
-  assert.ok(base.height >= 28 && base.height <= 32, 'a compact 30px control: ' + base.height);
-
-  // Seed a few recents, then open the menu.
-  await evaluate(`(() => {
-    projectRecent = ['E:\\\\IEXA-WIN', 'D:\\\\projects\\\\api-panel', 'C:\\\\scratch'];
-    projectRoot = 'E:\\\\IEXA-WIN'; projectName = 'IEXA-WIN';
-    syncHeroWorkspace();
-    document.getElementById('heroWorkspaceChip').click();
-    return true;
-  })()`);
-  await wait("!document.getElementById('heroWorkspaceMenu').hidden");
-
-  const menu = await evaluate(`(() => {
-    const el = document.getElementById('heroWorkspaceMenu');
-    const box = el.getBoundingClientRect();
-    const chip = document.getElementById('heroWorkspaceChip');
-    return {
-      side: el.dataset.side,
-      items: Array.from(el.querySelectorAll('.hero-workspace-item')).map((item) => ({
-        action: item.dataset.heroAction,
-        name: item.querySelector('.hero-workspace-item-name').textContent,
-        current: item.dataset.current === 'true',
-        role: item.getAttribute('role'),
-      })),
-      groups: Array.from(el.querySelectorAll('.hero-workspace-group')).map((g) => g.textContent),
-      separators: el.querySelectorAll('.hero-workspace-sep').length,
-      insideViewport: box.top >= 0 && box.bottom <= innerHeight,
-      focused: document.activeElement?.dataset.heroAction || null,
-      chipLabel: document.getElementById('heroWorkspaceLabel').textContent,
-      expanded: chip.getAttribute('aria-expanded'),
-    };
-  })()`);
-  assert.equal(menu.side, 'top', 'the menu opens away from the composer');
-  assert.equal(menu.insideViewport, true);
-  assert.deepEqual(menu.groups, ['最近项目']);
-  assert.deepEqual(menu.items.map((item) => item.action), ['project', 'project', 'project', 'open', 'close']);
-  assert.deepEqual(menu.items.map((item) => item.name), ['IEXA-WIN', 'api-panel', 'scratch', '打开项目文件夹…', '关闭项目']);
-  assert.equal(menu.items[0].current, true, 'the open project is marked');
-  assert.equal(menu.items.filter((item) => item.role === 'menuitem').length, 5);
-  assert.equal(menu.separators, 1);
-  assert.equal(menu.focused, 'project', 'focus lands on the first entry');
-  assert.equal(menu.chipLabel, 'IEXA-WIN');
-  assert.equal(menu.expanded, 'true');
-
-  // Keyboard: ArrowDown moves, Escape closes and returns focus to the chip.
-  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', windowsVirtualKeyCode: 40 });
-  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowDown', windowsVirtualKeyCode: 40 });
-  await new Promise((r) => setTimeout(r, 120));
-  assert.equal(await evaluate("document.activeElement?.dataset.heroAction"), 'project',
-    'ArrowDown walks to the second project');
-
-  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', windowsVirtualKeyCode: 27 });
-  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', windowsVirtualKeyCode: 27 });
-  await new Promise((r) => setTimeout(r, 150));
-  assert.equal(await evaluate("document.getElementById('heroWorkspaceMenu').hidden"), true);
-  assert.equal(await evaluate("document.activeElement?.id"), 'heroWorkspaceChip', 'focus returns to the chip');
-
-  // Choosing a project delegates to the existing opener and repaints the chip.
-  await evaluate(`(() => {
-    window.__opened = null;
-    window.openProjectPath = async (value) => { window.__opened = value; };
-    document.getElementById('heroWorkspaceChip').click();
-    return true;
-  })()`);
-  await wait("!document.getElementById('heroWorkspaceMenu').hidden");
-  await evaluate("document.querySelector('.hero-workspace-item[data-hero-action=\"project\"][data-path=\"D:\\\\\\\\projects\\\\\\\\api-panel\"]').click(); true");
-  await wait("window.__opened === 'D:\\\\projects\\\\api-panel'");
-  assert.equal(await evaluate("document.getElementById('heroWorkspaceMenu').hidden"), true, 'picking closes the menu');
-
-  // The chip is a landing affordance: the first message removes it.
-  await evaluate(String.raw`(() => {
-    window.__realFetch = window.fetch;
-    window.fetch = async (input, init) => {
-      if (String(input) === '/api/chat') {
-        return new Response('event: text\ndata: {"content":"ok"}\n\nevent: done\ndata: {}\n\n',
-          { headers: { 'content-type': 'text/event-stream' } });
-      }
-      return window.__realFetch(input, init);
-    };
-    chatInput.value = 'hello'; void sendMessage();
-    return true;
-  })()`);
-  await wait("!document.getElementById('view-chat').classList.contains('is-welcome')");
-  assert.equal(await evaluate("getComputedStyle(document.getElementById('heroWorkspace')).display"), 'none',
-    'the project chip belongs to the hero only');
+  const checkWelcome = async () => {
+    await wait(`document.querySelector('#view-chat.is-welcome .welcome-logo')?.naturalWidth > 0`);
+    const view = await read(`(() => {
+      const welcome = document.querySelector('#chatMessages .welcome');
+      const logo = welcome.querySelector('img').getBoundingClientRect();
+      const title = welcome.querySelector('h2').getBoundingClientRect();
+      return { text: welcome.textContent.trim(), logos: welcome.querySelectorAll('img').length,
+        aligned: logo.right < title.left && Math.abs(logo.top + logo.bottom - title.top - title.bottom) < 2,
+        extra: !!welcome.querySelector('p, button, .quick-actions'),
+        folder: !!document.querySelector('#heroWorkspace, #heroWorkspaceChip, #heroWorkspaceMenu') };
+    })()`);
+    assert.deepEqual(view, { text: '立刻开始', logos: 1, aligned: true, extra: false, folder: false });
+  };
+  await send('Emulation.setDeviceMetricsOverride', { width: 1343, height: 852, deviceScaleFactor: 1, mobile: false });
+  await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/#login=${backend.getServerCredentials(server).loginCode}` });
+  await wait(`typeof currentSessionId !== 'undefined' && currentSessionId && sessionRuntimes.get(currentSessionId)?.historyReady`);
+  await checkWelcome();
+  await read(`document.getElementById('shellOpenProject').click(); true`);
+  await wait(`document.getElementById('projectDialog').open && document.getElementById('filesOpenBtn').offsetWidth > 0`);
+  await read(`document.getElementById('projectDialog').close(); dismissWelcome(); showWelcome(); syncWelcomeLayout(); applySoulIdentity(); true`);
+  await checkWelcome();
 });

@@ -1,5 +1,64 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync(require('node:path').join(__dirname,'../electron-entry.js'),'utf8');
+const preload=fs.readFileSync(require('node:path').join(__dirname,'../preload.js'),'utf8');
+
+test('preload keeps the desktop bridge without an editor or Git IPC surface', () => {
+  const { EventEmitter } = require('node:events');
+  const ipcRenderer = new EventEmitter();
+  const exposed = {}, calls = [];
+  ipcRenderer.sendSync = channel => channel;
+  ipcRenderer.invoke = (...args) => calls.push(args);
+  const contextBridge = { exposeInMainWorld(name, api) { exposed[name] = api; } };
+  vm.runInNewContext(preload, { require(name) {
+    assert.equal(name, 'electron');
+    return { contextBridge, ipcRenderer };
+  } });
+  assert.deepEqual(Object.keys(exposed), ['iexaDesktop']);
+  const bridge = exposed.iexaDesktop;
+  assert.equal(bridge.isDesktop, true);
+  assert.equal('ide' in bridge, false);
+  assert.equal('git' in bridge, false);
+  assert.doesNotMatch(source + preload, /iexa:(?:ide|git):|ide-host\.cjs|installIDEHost|\bideHost\b/);
+  assert.equal(bridge.initialAppearance, 'iexa:get-initial-appearance');
+  assert.equal(bridge.initialWindowState, 'iexa:get-window-state');
+  bridge.pickFolder(); bridge.pickPluginFolder(); bridge.pickSkillFile();
+  bridge.openFile('note.txt'); bridge.windowCommand('maximize'); bridge.openDesktopLiveWindow();
+  assert.deepEqual(calls, [
+    ['iexa:pick-folder'], ['iexa:pick-plugin-folder'], ['iexa:pick-skill-file'],
+    ['iexa:open-file', 'note.txt'], ['iexa:window-command', 'maximize'], ['iexa:desktop-live-open'],
+  ]);
+  const states = [];
+  const unsubscribe = bridge.onWindowState(state => states.push(state));
+  ipcRenderer.emit('iexa:window-state', {}, { expanded: true });
+  unsubscribe();
+  ipcRenderer.emit('iexa:window-state', {}, { expanded: false });
+  assert.deepEqual(states, [{ expanded: true }]);
+});
+
+test('closing the main window saves state and releases owned services without a renderer handshake', () => {
+  const { EventEmitter } = require('node:events');
+  const app = new EventEmitter(), mainWindow = new EventEmitter(), events = [];
+  app.quit = () => { events.push('quit'); app.emit('before-quit'); };
+  const context = vm.createContext({
+    mainWindow, app, isQuitting: false, windowStateSaveTimer: null,
+    saveWindowState: () => events.push('save'),
+    require(name) {
+      assert.match(name, /DesktopHelperLifetime$/);
+      return { closeDesktopHelpers: () => events.push('helpers') };
+    },
+    tray: { destroy: () => events.push('tray') },
+    server: { close: () => events.push('server') },
+  });
+  const start = source.indexOf("  mainWindow.on('close',");
+  const end = source.indexOf("  mainWindow.on('closed',", start);
+  const quit = source.indexOf("app.on('before-quit',");
+  assert.ok(start >= 0 && end > start && quit > end);
+  vm.runInContext(source.slice(start, end) + source.slice(quit, source.indexOf('\n});', quit) + 4), context);
+  mainWindow.emit('close');
+  assert.deepEqual(events, ['save', 'quit', 'helpers', 'tray', 'server']);
+  assert.equal(context.tray, null);
+  assert.equal(context.server, null);
+});
 test('Electron IPC accepts only the exact privileged top-level UI frame',()=>{
   const frame={url:'http://127.0.0.1:12345/'};const contents={mainFrame:frame};const context={URL,PORT:12345,LOOPBACK_HOST:'127.0.0.1',mainWindow:{isDestroyed:()=>false,webContents:contents},desktopLiveWindow:null,petWindow:null};vm.createContext(context);
   const a=source.indexOf('function trustedSender('),b=source.indexOf('const registerHandle',a);vm.runInContext(source.slice(a,b),context);

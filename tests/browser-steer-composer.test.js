@@ -80,9 +80,7 @@ test('real browser: default immediate insert, plus queue and steer routing', { s
   await wait("typeof sendMessage === 'function' && typeof currentSessionId !== 'undefined'");
   await wait("currentSessionId");
   await wait("document.body.dataset.panelResize === 'ready' && !appearanceHydrating");
-  // A saved skin intentionally overrides accent presets. Exercise the preset
-  // behavior with the default skin after server appearance hydration finishes.
-  await evaluate("IexaSkins.restoreDefault(); setThemeMode('light'); setAccent('violet'); true");
+  await evaluate("setThemeMode('light'); setAccent('violet'); true");
 
   // The primary action must follow the active accent, not a fixed black fill.
   const accentFill = await actionTint('sendBtn');

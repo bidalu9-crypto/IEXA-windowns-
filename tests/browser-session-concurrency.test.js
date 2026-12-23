@@ -25,13 +25,17 @@ test('real browser: pending history, parallel streams and navigation keep sessio
   await cdp('Page.navigate',{url:`http://127.0.0.1:${port}/#login=${code}`});
   await wait("typeof SafeMarkdown !== 'undefined' && document.body.dataset.mobileClient === 'desktop'");
 
-  await wait("currentSessionId && document.getElementById('shellAddProject')");
-
+  await wait("currentSessionId && sessionRuntimes.get(currentSessionId)?.historyReady && conversationEventSource?.readyState === 1");
+  // Publish fixture IDs to metadata polling before the first delayed read.
+  // Otherwise the real session list correctly treats A/B/C as deleted.
   await evaluate(`window.__realFetch=window.fetch; window.__pendingHistory=[]; window.__fixtureMessages={A:'Alpha history',B:'Beta history',C:'Gamma history'};
+    window.__serverSessions = [...sessionsCache, ...['A','B','C','D'].map(id=>({id,title:id,updated:1,messageCount:1,modelBinding:{profileId:'fixture-'+id}}))];
+    sessionsCache=__serverSessions; rememberSessionVersions(sessionsCache);
+    window.__metadataFetch=(url,opts)=>String(url).endsWith('/api/sessions')&&(!opts?.method||opts.method==='GET')?Promise.resolve({ok:true,json:async()=>({sessions:__serverSessions})}):window.__realFetch(url,opts);
     window.fetch=(url,opts)=>{
       const id=String(url).split('/').pop();
       if(!opts && window.__fixtureMessages[id])return new Promise((resolve,reject)=>window.__pendingHistory.push({id,resolve:()=>resolve({ok:true,json:async()=>({messages:[{role:'user',content:window.__fixtureMessages[id]}]})}),reject}));
-      return window.__realFetch(url,opts);
+      return window.__metadataFetch(url,opts);
     };`);
   await evaluate("void switchSession('A',false)");
   await evaluate("__pendingHistory.shift().resolve()");
@@ -74,14 +78,14 @@ test('real browser: pending history, parallel streams and navigation keep sessio
   await wait("visibleSessionId==='A' && isProcessing===true");
   assert.equal(await evaluate('isProcessing'),true);
   // A pending create must neither detach the current DOM nor steal a later selection.
-  await evaluate(`window.fetch=(url,opts)=>String(url).endsWith('/api/sessions')&&opts?.method==='POST'?new Promise(resolve=>window.__resolveCreate=()=>resolve({json:async()=>({session:{id:'NEW'}})})):window.__realFetch(url,opts);void createSession()`);
+  await evaluate(`window.fetch=(url,opts)=>String(url).endsWith('/api/sessions')&&opts?.method==='POST'?new Promise(resolve=>window.__resolveCreate=()=>resolve({ok:true,json:async()=>({session:{id:'NEW'}})})):window.__metadataFetch(url,opts);void createSession()`);
   assert.equal(await evaluate("visibleChatMessages.textContent.includes('Alpha history')"),true);
   await evaluate("void switchSession('B',false);__resolveCreate()");
   await new Promise(r=>setTimeout(r,100));
   assert.equal(await evaluate('visibleSessionId'),'B');
 
   // Exercise the actual fetch/readable-stream -> SSE parser -> batched render path in parallel.
-  await evaluate(String.raw`window.__streams={};window.__serverSessions=[...sessionsCache,...['A','B','C'].map(id=>({id,title:id,updated:1,messageCount:1}))];window.fetch=(url,opts)=>String(url).endsWith('/api/sessions')&&(!opts?.method||opts.method==='GET')?Promise.resolve({ok:true,json:async()=>({sessions:__serverSessions})}):String(url).endsWith('/api/chat')?Promise.resolve(new Response(new ReadableStream({start(controller){window.__streams[JSON.parse(opts.body).sessionId]=controller;}}),{status:200,headers:{'Content-Type':'text/event-stream'}})):window.__realFetch(url,opts);
+  await evaluate(String.raw`window.__streams={};window.fetch=(url,opts)=>String(url).endsWith('/api/chat')?Promise.resolve(new Response(new ReadableStream({start(controller){window.__streams[JSON.parse(opts.body).sessionId]=controller;}}),{status:200,headers:{'Content-Type':'text/event-stream'}})):window.__metadataFetch(url,opts);
     window.__emit=(id,event,data)=>__streams[id].enqueue(new TextEncoder().encode('event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n'));
     withSessionRuntime('A',()=>setProcessing(false));void switchSession('A',false);void runChatTurn('stream A','stream A',[]);`);
   await wait("!!__streams.A && !!sessionRuntimes.get('A').currentAssistantMsg");
