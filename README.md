@@ -65,11 +65,11 @@
 <table>
 <tr>
 <td width="50%"><img src="./docs/screenshots/05-scheduled.png" alt="定时任务" /></td>
-<td width="50%"><img src="./docs/screenshots/06-pet.png" alt="桌面宠物" /></td>
+<td width="50%"><img src="./docs/screenshots/device-connection.png" alt="设备桥接" /></td>
 </tr>
 <tr>
 <td align="center">定时任务：按系统时间自动执行提示词</td>
-<td align="center">桌面宠物：一张图，本地抠图，拖到桌面上</td>
+<td align="center">设备桥接：使用局域网或者公网让其他设备连接</td>
 </tr>
 </table>
 
@@ -127,6 +127,22 @@
 - 左右面板可拖动、可隐藏，输入框随可用宽度伸缩
 - 桌面宠物：上传一张图，本地抠图后放进一个透明置顶小窗
 - 输入框支持截图标注、图片预览；消息里的链接在系统浏览器打开
+
+---
+
+## 小楠模式
+
+左侧聊天框可以切到「小楠 (Preview)」，这是和 Agent 并行的另一种模式——入口、人格、记忆、上下文各走各的，互不干扰。
+
+![小楠模式](./docs/screenshots/xnan.png)
+
+- 你的最佳情感伴侣
+- 拥有自己的性格
+- 主动和你发送信息
+- 主动记住你说出的那些点点滴滴
+- 可甜可咸的语气
+- 在意想不到的时候说出令人害羞的话
+- 最色情的一面需要你慢慢探索
 
 ---
 
