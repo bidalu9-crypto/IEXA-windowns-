@@ -24,13 +24,17 @@ export declare class TerminalManager {
     private readonly maxActive;
     private readonly sessions;
     constructor(maxActive?: number);
-    create(cwd: string, requestedShell?: string): TerminalSessionInfo;
+    create(cwd: string, requestedShell?: string, size?: {
+        cols?: number;
+        rows?: number;
+    }): TerminalSessionInfo;
     list(): TerminalSessionInfo[];
     output(id: string, after?: number): {
         chunks: TerminalChunk[];
         lastSeq: number;
         running: boolean;
     };
+    waitForOutput(id: string, after: number, signal: AbortSignal): Promise<void>;
     write(id: string, input: string, appendNewline?: boolean): void;
     resize(id: string, cols: number, rows: number): void;
     terminate(id: string): Promise<void>;

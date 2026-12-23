@@ -39,9 +39,28 @@ class TranscriptRecorder {
         if (value === this.text)
             return;
         this.revision++;
+        this.closeThinking();
+        if (this.text.startsWith(value)) {
+            // Provider retries roll the cumulative text back to a known prefix.
+            // Remove only the abandoned suffix; tool and reasoning events stay put.
+            for (let i = this.items.length - 1; i >= 0; i--) {
+                const item = this.items[i];
+                if (item.type !== 'text' || item.end <= value.length)
+                    continue;
+                if (item.start >= value.length)
+                    this.items.splice(i, 1);
+                else
+                    item.end = value.length;
+            }
+            for (const [i, item] of this.items.entries()) {
+                item.sequence = i + 1;
+                item.id = `${this.turnId}:${item.sequence}`;
+            }
+            this.text = value;
+            return;
+        }
         if (!value.startsWith(this.text))
             this.invalidReason = 'text_replaced';
-        this.closeThinking();
         const previous = this.text.length;
         this.text = value;
         const last = this.items.at(-1);

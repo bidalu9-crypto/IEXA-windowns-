@@ -6,8 +6,10 @@ exports.isGlm53FlashModel = isGlm53FlashModel;
 exports.modelLikelySupportsVision = modelLikelySupportsVision;
 exports.modelSupportsVision = modelSupportsVision;
 exports.shouldUseVisionProxy = shouldUseVisionProxy;
+exports.claudeThinkingCap = claudeThinkingCap;
 exports.maxThinkingLevel = maxThinkingLevel;
 exports.clampThinkingLevel = clampThinkingLevel;
+exports.thinkingLevelsFor = thinkingLevelsFor;
 exports.thinkingWire = thinkingWire;
 const ORDER = ['off', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 /** Match GPT family ids (including GPT-6 Astra), provider-prefixed and dated aliases.
@@ -51,18 +53,30 @@ function modelSupportsVision(provider, model, capability = 'auto') {
 function shouldUseVisionProxy(activeProvider, activeModel, hasVisionProfile, sameProfile, capability = 'auto') {
     return hasVisionProfile && !sameProfile && !modelSupportsVision(activeProvider, activeModel, capability);
 }
+/** Claude family policy precedes gateway hints such as `-thinking`. Undefined
+ * leaves non-Claude models to their own provider-specific rules. */
+function claudeThinkingCap(provider, model) {
+    const id = String(model || '').toLowerCase().replace(/[._\s]/g, '-');
+    const isClaude = /claude|anthropic/.test(id) || /^(?:anthropic|claude)$/i.test(provider);
+    if (!isClaude)
+        return undefined;
+    // Claude models support thinking across the family, including Haiku/Fable.
+    return 'max';
+}
 /** Conservative model-id capability registry. Unknown models stay off so a
  * gateway is never sent unsupported reasoning fields by guesswork. */
 function maxThinkingLevel(provider, model) {
     const p = String(provider || '').toLowerCase();
     const m = String(model || '').toLowerCase().replace(/[._]/g, '-');
-    // DeepSeek V4 is the one DeepSeek generation whose gateway takes a level: it
-    // sends `thinking` plus `reasoning_effort`, collapsing low/medium to `high`
-    // and everything above to `max`. Pre-V4 DeepSeek ignores the field entirely,
-    // so capping V4 at `high` (as the generic DeepSeek branch below does) hides
-    // the only setting that actually reaches the model.
+    const claude = claudeThinkingCap(p, m);
+    if (claude)
+        return claude;
+    // DeepSeek V4's selector exposes exactly off/low/medium/high. The gateway
+    // still accepts legacy xhigh/max, but they are invisible to the picker and
+    // made message badges disagree with the chosen level. Cap to the ladder it
+    // actually shows so clamp/record/send agree.
     if (m.includes('deepseek-v4'))
-        return 'max';
+        return 'high';
     const gpt6Model = m.match(/(?:^|[/:-])gpt-?6-(astra|sol|luna)(?:$|[/:-])/);
     if (gpt6Model)
         return gpt6Model[1] === 'astra' ? 'xhigh' : 'max';
@@ -70,9 +84,6 @@ function maxThinkingLevel(provider, model) {
         return /gpt-5-6/.test(m) ? 'max' : 'xhigh';
     if (isGlm53FlashModel(m))
         return 'high';
-    // Current Claude families use adaptive thinking; keep the UI control visible.
-    if (p === 'anthropic' && /(?:^|[/:-])claude-(?:opus|sonnet)-(?:[5-9]|4-[6-9])(?:-|$)/.test(m))
-        return 'max';
     const knownDeepSeekThinkingModel = /(^|[/:-])deepseek-(?:chat|reasoner|r1)(?:[/:-]|$)/.test(m) ||
         /(^|[/:-])deepseek-ai[/:-]deepseek-(?:r1|v3)(?:[/:-]|$)/.test(m) ||
         m.includes('deepseek-v4');
@@ -80,10 +91,10 @@ function maxThinkingLevel(provider, model) {
     // when the model catalog does not annotate the id with "reasoning".
     if (p === 'xai' || /(^|-)grok(?:-|$)/.test(m))
         return 'xhigh';
-    if (knownDeepSeekThinkingModel || /reasoner|qwq|qwen3-thinking|(^|-)o[1-9](?:-|$)|gpt-5|grok.*reason|claude-3-7|claude-4/.test(m) || (/thinking/.test(m) && !m.includes('deepseek')) || (p === 'deepseek' && knownDeepSeekThinkingModel)) {
-        if (/claude-4|gpt-5-6|o1-pro|o3-pro/.test(m))
+    if (knownDeepSeekThinkingModel || /reasoner|qwq|qwen3-thinking|(^|-)o[1-9](?:-|$)|gpt-5|grok.*reason/.test(m) || (/thinking/.test(m) && !m.includes('deepseek')) || (p === 'deepseek' && knownDeepSeekThinkingModel)) {
+        if (/gpt-5-6|o1-pro|o3-pro/.test(m))
             return 'max';
-        if (/claude-3-7|gemini-2-5|deepseek/.test(m))
+        if (/gemini-2-5|deepseek/.test(m))
             return 'high';
         return 'xhigh';
     }
@@ -95,6 +106,53 @@ function clampThinkingLevel(level, provider, model) {
     const requested = ORDER.includes(level) ? level : 'off';
     const cap = maxThinkingLevel(provider, model);
     return ORDER.indexOf(requested) <= ORDER.indexOf(cap) ? requested : cap;
+}
+/**
+ * The exact level list the selector may offer for this model.
+ *
+ * One entry = one wire value. The selector used to derive its range from
+ * `maxThinkingLevel` and slice the global ORDER, which produced two kinds of
+ * lie: a level could appear that the request builder folded into another value
+ * (DeepSeek V4 sent `high` as `medium`, GPT sent `xhigh` as `high`), or a level
+ * that the gateway accepts could be missing entirely because the cap was set
+ * below it.
+ *
+ * Rules per contract:
+ *   unsupported   — only `off`; the control stays inert.
+ *   model-decides — `off` plus the three descriptive steps the UI documents,
+ *                   even though no level is serialised.
+ *   levels        — the exact ladder this model's request builder understands.
+ */
+function thinkingLevelsFor(provider, model) {
+    const p = String(provider || '').toLowerCase();
+    const m = String(model || '').toLowerCase().replace(/[._]/g, '-');
+    const wire = thinkingWire(p, m);
+    if (wire === 'unsupported')
+        return ['off'];
+    if (wire === 'model-decides')
+        return ['off', 'low', 'medium', 'high'];
+    // DeepSeek V4 accepts low/medium/high/xhigh/max, but its gateway folds the
+    // ladder onto four distinct values, so the selector exposes exactly four and
+    // each one is transmitted verbatim.
+    if (m.includes('deepseek-v4'))
+        return ['off', 'low', 'medium', 'high'];
+    // GLM 5.3 Flash speaks the GLM-native switch: disabled or enabled+effort.
+    if (isGlm53FlashModel(m))
+        return ['off', 'low', 'medium', 'high'];
+    // GPT / OpenAI 推理模型的顶档在客户端叫 Ultra。`max` 与 `ultra` 在线上是
+    // 同一个值（网关只认 max），所以列表里只出现一次——用 Ultra，因为产品对
+    // 顶档的称呼就是它。两个都列出来就是重复档，等于又回到「选了没区别」。
+    if (isGptReasoningModel(m) || /(?:^|-)o[1-9](?:-|$)/.test(m)) {
+        const gptCap = ORDER.indexOf(maxThinkingLevel(p, m));
+        if (gptCap <= 0)
+            return ['off'];
+        return [...ORDER.slice(0, gptCap + 1).filter((level) => level !== 'max'), 'ultra'];
+    }
+    const cap = maxThinkingLevel(p, m);
+    const end = ORDER.indexOf(cap);
+    if (end <= 0)
+        return ['off'];
+    return ORDER.slice(0, end + 1);
 }
 /**
  * Whether a chosen level reaches the model at all.
@@ -109,8 +167,10 @@ function clampThinkingLevel(level, provider, model) {
 function thinkingWire(provider, model) {
     const p = String(provider || '').toLowerCase();
     const m = String(model || '').toLowerCase().replace(/[._]/g, '-');
-    // Native providers serialise the level in their own request shape.
-    if (p === 'anthropic' || p === 'gemini')
+    const claude = claudeThinkingCap(p, m);
+    if (claude)
+        return claude === 'off' ? 'unsupported' : 'levels';
+    if (p === 'gemini')
         return 'levels';
     if (m.includes('deepseek-v4'))
         return 'levels';

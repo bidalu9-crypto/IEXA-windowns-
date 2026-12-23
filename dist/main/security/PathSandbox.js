@@ -122,7 +122,7 @@ function* resolvePolicy(input, policy) {
                 allowed = true;
         }
         if (!allowed)
-            reject('PATH_OUTSIDE', 'Path is outside the authorized roots.');
+            reject('PATH_OUTSIDE', `Path is outside the authorized roots: ${roots.join('; ')}. 这些根里的绝对路径都可以直接用，不需要先打开项目。`);
     }
     return { input, path: resolved, workspace };
 }

@@ -38,6 +38,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.BrowserFetch = exports.WebSearch = exports.MemoryTools = exports.FileTools = exports.ShellExecutor = void 0;
+exports.sanitizeMemoryEntry = sanitizeMemoryEntry;
 exports.buildMediaDisplayResult = buildMediaDisplayResult;
 const fs_1 = require("fs");
 const fs_2 = require("fs");
@@ -51,7 +52,6 @@ const CommandPolicy_1 = require("./shell/CommandPolicy");
 const MemoryRetriever_1 = require("../memory/MemoryRetriever");
 const PathSandbox_1 = require("../security/PathSandbox");
 const NetworkPolicy_1 = require("../security/NetworkPolicy");
-const IDEReviewStore_1 = require("../ide/IDEReviewStore");
 const normalizedPath = (value) => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
 const samePath = (left, right) => normalizedPath(left) === normalizedPath(right);
 const isWithinRoot = (root, candidate) => {
@@ -194,6 +194,27 @@ function safeSlice(value, maxCharacters, fromEnd = false) {
     const characters = Array.from(value);
     return (fromEnd ? characters.slice(-maxCharacters) : characters.slice(0, maxCharacters)).join('');
 }
+/**
+ * 记忆落盘前洗笔迹。
+ *
+ * 这份笔记每轮都会被当成「我写过的话」读回模型，所以笔迹就是示范：
+ *   1. 引号。笔记里用引号标原话很正常，读回去就成了「说话要加引号」的示范。
+ *   2. 「对话里我（小楠）已表明：…」这种第三人称报告。它没有具体内容，只
+ *      示范了「先报一句我在说，再往下讲」——「自导自演」的入口。
+ *
+ * 洗的是笔迹，不是内容：原话照旧写，只是不圈引号；元描述改回第一人称。
+ */
+function sanitizeMemoryEntry(content) {
+    return String(content || '')
+        .split('\n')
+        .map((line) => line
+        .replace(/^(?:对话里|聊天里|对话中|聊天中)\s*我[（(]?\s*小楠\s*[)）]?\s*(?:已|也|还)?\s*(?:表明|强调|说过|表示|提过|划了|反复提醒|反复说)\s*[：:，,]?\s*/u, '我跟他说过，')
+        .replace(/[「」『』“”‘’"]/g, '')
+        .trim())
+        .filter(Boolean)
+        .join('\n')
+        .trim();
+}
 function adaptLineEndings(value, content) {
     if (!value.includes('\n') && !value.includes('\r'))
         return value;
@@ -240,7 +261,6 @@ function changeSummary(filePath, before, after, absolutePath, beforeBytes, befor
     // keep long, edit-heavy sessions light (they used to carry 120K chars per side).
     const limit = 30000;
     const afterBytes = encodedAfter || Buffer.from(after, 'utf8');
-    (0, IDEReviewStore_1.recordIDEFileChange)(absolutePath, before, after, beforeExists, afterBytes);
     const diff = fileChanges.diff(before, after);
     const rollback = beforeBytes.length <= 512 * 1024 && afterBytes.length <= 512 * 1024 ? {
         version: 1, beforeExists, beforeBase64: beforeBytes.toString('base64'),
@@ -626,6 +646,15 @@ class MemoryTools {
             try {
                 const root = await this.verifyRoot();
                 await this.verifyMemoryFiles(root);
+                // 笔记落盘前先洗一遍笔迹。
+                //
+                // 这份笔记每轮都会被当成「我写过的话」读回模型。所以笔迹就是示范：
+                //   1. 引号。笔记里用引号标原话很正常，但读回去就成了「说话要加引号」。
+                //   2. 「对话里我（小楠）已表明：…」这种第三人称报告。它没有具体内容，
+                //      只示范了「先报一句我在说，再往下讲」——「自导自演」的入口。
+                //
+                // 洗的是笔迹，不是内容：原话照旧写，只是不圈引号；元描述改回第一人称。
+                content = sanitizeMemoryEntry(content);
                 // 本地时间，不是 UTC。
                 //
                 // 原来用的是 toISOString()，它永远返回 UTC：北京时间凌晨 0 点写的记忆，

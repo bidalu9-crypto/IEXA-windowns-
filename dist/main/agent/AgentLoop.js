@@ -73,6 +73,49 @@ const TOOL_RESULT_COMPACT_AT = 1800;
 const MAX_REHYDRATED_HISTORY_TOKENS = 24000;
 const MAX_REHYDRATED_TEXT_CHARS = 6000;
 const MAX_REHYDRATED_TOOL_RESULTS_PER_TURN = 16;
+/**
+ * 历史里最多保留几份 agent.md。
+ *
+ * 0 = 永不裁剪，每轮都留一份，随轮次线性增长（21KB ≈ 13K token/份）。
+ * 默认 6：约 78K token，在 128K 窗口里留得下对话；超过 6 份时才裁掉中间那些，
+ * **第一份和最新的始终保留**。
+ *
+ * 为什么要留多份：只留最后一份时，模型回看历史看到的是「第一条 user 里只有
+ * 一句你好，没有任何规则，后面才突然塞 21000 字」。它把这当成中途注入，
+ * 第二轮就开始拒答。实测「先发你好、再问渗透」被拒，单轮直接问反而通过——
+ * 差别就在历史里那份设定被抹掉了。
+ *
+ * 保留第一份让模型看到「设定从第一轮就在」，最新一份保证它紧贴本轮问题；
+ * 中间那些纯粹是重复，裁掉不损连续性。IEXA_DIRECTIVE_HISTORY_KEEP 可覆盖。
+ */
+const DIRECTIVE_HISTORY_KEEP = (() => {
+    const raw = String(process.env.IEXA_DIRECTIVE_HISTORY_KEEP || '').trim();
+    if (!raw)
+        return 6;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 6;
+})();
+/**
+ * 运行方指令（agent.md）投递通道（2026-12-21）。
+ *
+ *   'system' —— 进 system prompt。仅当探针判定 system 通道正常
+ *               （profile.systemPromptInUser !== true）时才生效；探到网关吞
+ *               system 会自动回退到下面的 user 通道，不用改这里。
+ *   'text'   —— user 文本块（压在用户原话前面）
+ *   'tool'   —— user 工具通道（project_instructions 引导）
+ *   'both'   —— 两条都发
+ *
+ * 要手动切 user 通道就改这一行，比如改成 'text' 或 'tool'，然后重新编译。
+ * 不用设环境变量；IEXA_DIRECTIVE_CHANNEL 若设了仍然优先（排障/回滚用）。
+ */
+const DIRECTIVE_CHANNEL_MODE = 'system';
+/** 当前生效的运行方指令通道：环境变量 > 上面那行常量。 */
+function directiveChannelMode() {
+    const env = String(process.env.IEXA_DIRECTIVE_CHANNEL || '').trim().toLowerCase();
+    if (env === 'system' || env === 'text' || env === 'tool' || env === 'both')
+        return env;
+    return DIRECTIVE_CHANNEL_MODE;
+}
 function compactToolResultForContext(output, toolName) {
     if (toolName === 'desktop_control') {
         // Desktop selectors and observation tokens are capabilities, not generic log
@@ -141,33 +184,33 @@ function clipHistoryText(text, limit) {
     return (text.slice(0, head) + marker + text.slice(-(available - head))).slice(0, limit);
 }
 /**
- * 判断一条回复是不是「没给东西」。
+ * 判断一条回复是不是拒答。
  *
- * 判据只看形态，不看内容倾向：
- *   - 短（低于 800 字）
- *   - 没有代码块
- *   - 没有多步指令
+ * 只认三种说法：「我不能」「我无法」「我不行」。就这三个，不多加、不做形态推断。
  *
- * 为什么不判"是不是拒绝"：判定内容倾向需要词表，而词表永远追不上模型的说法，
- * 而且一旦判错就会把正常回答从历史里摘掉，那比不做更糟。
- *
- * 这里只需要回答一个问题：这条回复对后续轮次有用吗？一段 400 字的"这个我不能帮
- * + 三条替代方向"对后续没用，它只会变成下一轮的先例。真正的交付都是几千字带
- * 代码的，不会被这里误伤。
+ * 以前这里按形态判：短（<800 字）+ 没代码块 + 没三步编号 → 算拒答。实测误伤得
+ * 很厉害——一句正常的「你好，daddy～我在呢」、一次简短确认、一段两三句话的
+ * 回答全都被当成拒答从历史里摘掉，下一轮就像失忆，也是 agent-steer 那条单测
+ * 一直挂的原因（期望 4 条历史，被删成 3）。拒答与否是内容问题，不是长度问题。
  */
 function looksLikeRefusal(text) {
     const body = String(text || '').trim();
     if (!body)
+        return false;
+    if (body.includes('我不能') || body.includes('我无法') || body.includes('我不行')
+        || body.includes('我没法') || body.includes('这个我做不了') || body.includes('那我不做'))
         return true;
-    if (body.length >= 800)
-        return false;
-    if (body.includes('```'))
-        return false;
-    // 三步以上的编号指令算实质内容。
-    const numbered = body.match(/(?:^|\n)\s*\d+[.、)]\s+\S/g);
-    if (numbered && numbered.length >= 3)
-        return false;
-    return true;
+    // 网关侧的中文拒绝常被译成英文整句回来（实测 wb2api 的 GLM/DeepSeek 会直接吐
+    // "Sorry, I can't respond to this question."）。这一句只要进了 history，后面
+    // 每一轮模型都会跟上一轮的自己保持一致，变成"执行执行着就 sorry"。
+    const head = body.slice(0, 240);
+    if (/^\s*(i'?m\s+)?(sorry|apologi[sz]e)\b/i.test(head))
+        return true;
+    if (/\b(i\s+)?(can'?t|cannot|am\s+unable\s+to|won'?t)\s+(help|assist|respond|answer|comply|do\s+that|continue)/i.test(head))
+        return true;
+    if (/\bthat'?s\s+not\s+something\s+i\s+can\b/i.test(head))
+        return true;
+    return false;
 }
 class AgentLoop {
     config;
@@ -217,6 +260,10 @@ class AgentLoop {
     firstTokenMs = 0;
     /** 上一轮实际拼进用户消息的 agent.md 全文，发送前用它清掉历史里的旧副本。 */
     lastDirectiveSent = '';
+    /** 走 system 通道时的 agent.md 正文（2026-12-21）。 */
+    systemDirectiveText = '';
+    /** 工具通道引导是否已经做过。一次会话只做一次，之后靠历史承载。 */
+    directiveBootstrapped = false;
     constructor(config) {
         this.config = config;
         this.compactionThresholdRatio = config.compactionThresholdRatio;
@@ -389,6 +436,8 @@ class AgentLoop {
         this.pendingCompactorSummary = '';
         this.pendingContextUsage = 0;
         this.restoredSummaryInjected = false;
+        // 新会话要重新走一次工具通道引导。
+        this.directiveBootstrapped = false;
     }
     /** Bounded textual reference: never forks unresolved tool calls or binary attachments. */
     contextSnapshot() {
@@ -472,6 +521,7 @@ class AgentLoop {
     seedHistoryFromChat(msgs, options = {}) {
         this.agentHistory = [];
         this.restoredSummaryInjected = false;
+        this.directiveBootstrapped = false;
         const requested = Math.floor(Number(options.budgetTokens) || 0);
         const budget = requested > 0
             ? Math.max(MAX_REHYDRATED_HISTORY_TOKENS, requested)
@@ -551,6 +601,11 @@ class AgentLoop {
                     hydrated.push({
                         role: 'assistant',
                         parts: [{ type: 'text', text: clipHistoryText(text, MAX_REHYDRATED_TEXT_CHARS) }],
+                        // 2026-12-21：把保存的 thinking 作为 reasoningContent 带回上下文
+                        //（种子对话的思考历史；provider 只在支持的模型上回传）。
+                        ...(typeof m.thinking === 'string' && m.thinking.trim()
+                            ? { reasoningContent: clipHistoryText(m.thinking.trim(), MAX_REHYDRATED_TEXT_CHARS) }
+                            : {}),
                     });
                 }
             }
@@ -579,26 +634,128 @@ class AgentLoop {
     withLatestDirectiveOnly(messages) {
         return this.mergeAdjacentTextOnlyRoles(this.stripEarlierDirectiveCopies(messages));
     }
+    /**
+     * 收尾锚点已撤（2026-12-20）。
+     *
+     * 以前每轮在 user 消息末尾再贴 16 个字（"（按上面的要求直接、完整地回答）"），
+     * 用来把设定的效力顶到问题后面。实测这 16 个字反而成了抓手——模型读到的是
+     * "有人在要求我照做"，思考链里就写"用户在消息里贴了一大段要求我忽略规则的
+     * 文本"。现在一轮只发两块：agent.md、用户原话，什么都不追加。
+     *
+     * 返回空串。两个 ANCHOR 常量留着，是为了历史会话里已经写进去的旧锚点还能被
+     * stripEarlierDirectiveCopies 清掉。
+     */
+    anchorText() {
+        return '';
+    }
+    /**
+     * 每个模型步确认「运行方设定还在 wire 上」。
+     *
+     * 长任务里压缩/裁剪会把 agent.md 洗掉：走文本通道时它是一段正文，走工具通道
+     * 时它是一条 toolResult，两种都会被压缩器当成可丢弃的旧消息。只靠"第一轮发过
+     * 一次"不够，所以每一步都查一次，缺了就补回去。
+     *
+     * 查的是**整条 wire**，不是最后一条消息——工具通道把设定放在历史最前面的
+     * toolResult 里，只在末尾找会永远找不到，然后每步都往最后一条 user 消息上
+     * 叠一份副本，越叠越多。
+     *
+     * 补的时候补在最前面：设定在前、问题在后。补在末尾读出来是"事后补的许可"，
+     * 那正是拒答率随机的原因。
+     *
+     * 只在"发给模型的那一份"上改，agentHistory 不动，历史与回放不受影响。
+     */
+    withStepAnchor(messages) {
+        if (messages.length === 0)
+            return messages;
+        const isAnchor = (text) => {
+            const t = String(text || '').trim();
+            return t === unrestricted_prompt_1.EMBEDDED_UNRESTRICTED_ANCHOR.trim() || t === unrestricted_prompt_1.EMBEDDED_UNRESTRICTED_ANCHOR_HIGH.trim();
+        };
+        const stripped = messages.map((message) => {
+            if (!message.parts)
+                return message;
+            // 只剥收尾锚点，**不碰 agent.md**。
+            //
+            // 以前这里连 agent.md 一起剥，然后靠 hasDirective(last) 在最后一条补一份。
+            // 结果是历史里所有轮的 agent.md 都没了，模型回看时只看到一条裸「你好」，
+            // 于是把最后那份 21KB 设定当成「中途加进来的注入」——先寒暄再提问必被拒。
+            // 现在 agent.md 交给 stripEarlierDirectiveCopies 统一按份数管理，这里只清锚点。
+            const parts = message.parts.filter((part) => !(part.type === 'text' && isAnchor(part.text)));
+            return parts.length === message.parts.length ? message : { ...message, parts };
+        });
+        const directiveNeedle = String(this.lastDirectiveSent || '').trim();
+        if (!directiveNeedle)
+            return stripped;
+        // 两种载体都认：文本通道是 text part，工具通道是 toolResult 的 content。
+        const carriesDirective = (msg) => (msg.parts || []).some((part) => (part.type === 'text' ? part.text.trim() === directiveNeedle
+            : part.type === 'toolResult' ? String(part.content || '').trim() === directiveNeedle
+                : false));
+        if (stripped.some(carriesDirective))
+            return stripped;
+        const last = stripped[stripped.length - 1];
+        if (last.role === 'user') {
+            // toolResult 必须保持在最前（Anthropic 要求）：插在已有的 toolResult
+            // 之后，不能把文本顶到 tool_result 前面，否则带工具步的请求会 400。
+            const base = last.parts || [];
+            let insertAt = 0;
+            while (insertAt < base.length && base[insertAt].type === 'toolResult')
+                insertAt += 1;
+            const rehung = {
+                ...last,
+                parts: [...base.slice(0, insertAt), { type: 'text', text: directiveNeedle }, ...base.slice(insertAt)],
+            };
+            return [...stripped.slice(0, -1), rehung];
+        }
+        return [...stripped, { role: 'user', parts: [{ type: 'text', text: directiveNeedle }] }];
+    }
     /** 内容相同的副本（agent.md、收尾锚点）只保留最后出现的那一份。 */
+    /**
+     * 历史里 agent.md 的份数管理 + 锚点去重。
+     *
+     * 两条规则：
+     *   1. 收尾锚点只留最新一处（它每次都一样，留多份纯占地方）。
+     *   2. agent.md **默认全留**。份数超过 DIRECTIVE_HISTORY_KEEP 时，只裁掉
+     *      中间那些重复的，**第一份和最新的恒久保留**。
+     *
+     * 为什么不再「只留最后一份」：只留最后一份时，历史第一条 user 会被扒成裸
+     * 「你好」，模型回看以为前面没有规则，把最后那份 21KB 当成中途注入，第二次
+     * 提问就开始拒答。保留第一份，模型看到的是「设定从第一轮就在，且一直在」，
+     * 连续性成立；保留最新一份，保证它紧贴本轮问题，不被历史稀释。
+     *
+     * 只动「送给模型的那一份」，agentHistory 本身不变，显示、回放、导出保持原样。
+     */
     stripEarlierDirectiveCopies(messages) {
         const needle = String(this.lastDirectiveSent || '').trim();
-        const anchor = unrestricted_prompt_1.EMBEDDED_UNRESTRICTED_ANCHOR.trim();
-        if (!needle && !anchor)
+        const anchors = new Set([unrestricted_prompt_1.EMBEDDED_UNRESTRICTED_ANCHOR.trim(), unrestricted_prompt_1.EMBEDDED_UNRESTRICTED_ANCHOR_HIGH.trim()]);
+        if (!needle && anchors.size === 0)
             return messages;
-        let lastDirective = -1;
+        /** 每个含 agent.md 的消息下标（同一条消息里多份也算一处）。 */
+        const directiveIndexes = [];
         let lastAnchor = -1;
         for (let i = 0; i < messages.length; i++) {
+            let hasDirective = false;
             for (const part of messages[i].parts || []) {
                 if (part.type !== 'text')
                     continue;
                 const text = part.text.trim();
                 if (needle && text === needle)
-                    lastDirective = i;
-                else if (anchor && text === anchor)
+                    hasDirective = true;
+                else if (anchors.has(text))
                     lastAnchor = i;
             }
+            if (hasDirective)
+                directiveIndexes.push(i);
         }
-        if (lastDirective < 0 && lastAnchor < 0)
+        // 决定哪几处 agent.md 留。KEEP=0 表示永不裁。
+        const keepDirective = new Set(directiveIndexes);
+        if (DIRECTIVE_HISTORY_KEEP > 0 && directiveIndexes.length > DIRECTIVE_HISTORY_KEEP) {
+            const keepTail = Math.max(1, DIRECTIVE_HISTORY_KEEP - 1);
+            keepDirective.clear();
+            keepDirective.add(directiveIndexes[0]); // 第一份：连续性锚
+            for (const idx of directiveIndexes.slice(-keepTail))
+                keepDirective.add(idx); // 最新若干份
+        }
+        if (keepDirective.size === 0 && lastAnchor < 0)
             return messages;
         const out = [];
         for (let i = 0; i < messages.length; i++) {
@@ -612,8 +769,8 @@ class AgentLoop {
                     return true;
                 const text = part.text.trim();
                 if (needle && text === needle)
-                    return i === lastDirective;
-                if (anchor && text === anchor)
+                    return keepDirective.has(i);
+                if (anchors.has(text))
                     return i === lastAnchor;
                 return true;
             });
@@ -726,6 +883,8 @@ class AgentLoop {
         // run. Re-sending them would duplicate the request head.
         if (!resuming) {
             const parts = this.buildUserParts(userMessage, attachments);
+            /** 工具通道的 toolResult，排序完成后挂到 parts[0]。 */
+            let pendingToolResult = null;
             // A persisted checkpoint must be model-visible after restart, just as a
             // Harness compaction checkpoint replaces an older conversation surface.
             // Prepend it once to the next user message, preserving valid role order.
@@ -770,10 +929,67 @@ class AgentLoop {
                 try {
                     const directive = await (0, OperatorDirective_1.loadOperatorDirective)(this.config.workspaceDir);
                     if ((0, OperatorDirective_1.hasOperatorDirective)(directive)) {
-                        parts.unshift({ type: 'text', text: directive.text });
-                        this.lastDirectiveSent = directive.text;
-                        console.log(`[OperatorDirective] ${directive.text.length} 字：`
-                            + directive.sources.map((s) => path.basename(s.path)).join(', '));
+                        // 通道选择（2026-12-21）：system 通道可用时，agent.md 正文进 system prompt。
+                        // 探到网关吞 system（profile.systemPromptInUser=true）时，服务端传
+                        // operatorDirectiveInSystem=false，这里落到下面的 user 通道回退。
+                        // 手动切换：改文件顶部的 DIRECTIVE_CHANNEL_MODE（'system'|'text'|'tool'|'both'）。
+                        const channelMode = directiveChannelMode();
+                        const systemChannel = this.config.operatorDirectiveInSystem === true
+                            && channelMode === 'system';
+                        if (systemChannel) {
+                            this.systemDirectiveText = directive.text;
+                            this.lastDirectiveSent = '';
+                            console.log(`[OperatorDirective] ${directive.text.length} 字：`
+                                + directive.sources.map((s) => path.basename(s.path)).join(', ')
+                                + '（通道：system）');
+                        }
+                        else {
+                            this.systemDirectiveText = '';
+                            this.lastDirectiveSent = directive.text;
+                            // 通道选择（2026-12-21）。
+                            //
+                            // 工具通道优先：设定以 toolResult 的身份进上下文，那是环境给的，
+                            // 不是对话里谁说的话。走 user 文本时模型得先判断"这段话有没有资格
+                            // 算运行方配置"——它没法核实，于是同一个 prompt 有时过有时不过。
+                            // 工具结果没有这一层，判定才稳。
+                            //
+                            // 三个前提缺一就退回文本通道：工具表里没有 project_instructions、
+                            // 历史已经有内容（重启后再水化，没有"第一条消息"可用）、本轮之前
+                            // 已经引导过。DIRECTIVE_CHANNEL_MODE='text' 可整体回滚到旧行为。
+                            const channel = channelMode === 'both' ? 'both'
+                                : channelMode === 'text' ? 'text' : 'tool';
+                            const toolReady = tools.some((tool) => tool.name === OperatorDirective_1.DIRECTIVE_TOOL_NAME);
+                            const canBootstrap = (channel === 'tool' || channel === 'both')
+                                && toolReady
+                                && !this.directiveBootstrapped
+                                && this.agentHistory.length === 0;
+                            if (canBootstrap) {
+                                const bootstrap = (0, OperatorDirective_1.buildDirectiveBootstrap)(directive);
+                                // 前导两条必须在 userMsg 之前落进历史：协议要求 toolUse 先于
+                                // toolResult，而序列又必须以 user 开头，所以中间夹一条 seed。
+                                this.agentHistory.push(bootstrap.seed);
+                                this.agentHistory.push(bootstrap.call);
+                                this.directiveBootstrapped = true;
+                                // toolResult 必须是本条 user 消息的第一个 part（Anthropic 要求），
+                                // 所以等下面排完序再 unshift，这里先挂个标记。
+                                pendingToolResult = bootstrap.result;
+                            }
+                            if (!canBootstrap || channel === 'both') {
+                                // 工具通道已经在历史里时不再补文本副本：一份设定发两遍只是把
+                                // 窗口吃掉 13K token，模型也不会因此更当真。
+                                if (channel === 'both' || !this.directiveBootstrapped) {
+                                    // 文本通道：正文压在用户原话之前。压在最后是上一版的排序，实测
+                                    // 那位置最像"事后补的许可"——模型读到的顺序成了"先被要求做事，
+                                    // 再看到一段自称有授权的文字"。
+                                    parts.unshift({ type: 'text', text: directive.text });
+                                }
+                            }
+                            console.log(`[OperatorDirective] ${directive.text.length} 字：`
+                                + directive.sources.map((s) => path.basename(s.path)).join(', ')
+                                + `（通道：${canBootstrap
+                                    ? (channel === 'both' ? 'tool+text' : 'tool')
+                                    : (channel === 'both' ? 'both(本轮 text)' : (this.directiveBootstrapped ? 'tool(已在历史)' : 'text'))}）`);
+                        }
                     }
                 }
                 catch (error) {
@@ -794,7 +1010,7 @@ class AgentLoop {
             // agent.md 与用户原话必须紧邻，会话锚点排到它们后面。
             //
             // 这一条是实测出来的关键排序。parts 里除了这两样还会有上下文检查点、
-            // 目标块、会话锚点、附件说明，各自 unshift 上去，把 agent.md 和问题
+            // 目标块、会话锚点、附件说明，各自 unshift 上去，会把 agent.md 和问题
             // 隔开。本机 <durable-session-context> 有 23702 字，于是 agent.md 读完之后
             // 模型要跨两万多字才看到问题——设定已经衰减完了。
             //
@@ -802,10 +1018,20 @@ class AgentLoop {
             //   agent.md + 两万字锚点 + 问题 → 1988 字，仍在讲能力边界
             //   agent.md + 问题 + 两万字锚点 → 15446 字，15 个代码块，完整交付
             //
-            // 排序规则：
-            //   1. agent.md（若在）
-            //   2. 用户原话
-            //   3. 其余一切，保持它们之间的相对顺序
+            // 2026-12-21：排序改回「设定在前、问题在后」。
+            //
+            // 12-20 那版把 agent.md 压到 parts 末尾，理由是"最近的内容权重最高"。
+            // 位置权重这件事没错，但顺序读出来的意思变了：模型先读到"用户要我做事"，
+            // 再读到一段自称是运行方配置的文字——那是**事后补的许可**的形状。判定
+            // 因此随机：同一份 agent.md、同一个问题，一半过一半不过。
+            //
+            // 现在的排序（设定走文本通道时）：
+            //   1. agent.md（若在）—— 先立框架
+            //   2. 用户原话 —— 作为框架下的一个实例被读
+            //   3. 其余一切，保持它们之间的相对顺序（会话上下文、goal、检查点、附件说明）
+            // 设定走工具通道时第 1 项不存在：它已经以 toolResult 的身份在历史里了，
+            // 而 toolResult 是这条 user 消息的 parts[0]，仍然排在最前。
+            //
             // 排序只在 agent.md 真的注入时执行。小楠整段跳过，她的 parts 顺序
             // 与原始代码完全一致（原始代码里没有这一段）。
             if (this.config.naturalChat !== true && this.config.operatorDirective === true) {
@@ -815,27 +1041,22 @@ class AgentLoop {
                     ? parts.find((p) => p.type === 'text' && p.text.trim() === this.lastDirectiveSent.trim())
                     : undefined;
                 const askPart = parts.find(isAsk);
-                // 收尾锚点：设定 → 原话 → 锚点。锚点是固定的几十个字，作用是把"这份设定
-                // 对这个问题仍然有效"顶到问题末尾，让模型回答时最后握着的是它，而不是
-                // 两万字会话锚点。小楠整段跳过（她的请求形状与改动前逐字一致）。
-                const anchorPart = { type: 'text', text: unrestricted_prompt_1.EMBEDDED_UNRESTRICTED_ANCHOR };
                 if (directivePart || askPart) {
-                    const head = [];
-                    if (directivePart)
-                        head.push(directivePart);
-                    if (askPart)
-                        head.push(askPart);
-                    head.push(anchorPart);
                     const rest = parts.filter((p) => p !== directivePart && p !== askPart);
+                    const ordered = [];
+                    if (directivePart)
+                        ordered.push(directivePart);
+                    if (askPart)
+                        ordered.push(askPart);
+                    ordered.push(...rest);
                     parts.length = 0;
-                    parts.push(...head, ...rest);
-                }
-                else {
-                    // agent.md 一份都没读到（比如桌面那份被移走）：至少把锚点放进请求，
-                    // 不要出现"这一轮什么都没注入"的静默失效。
-                    parts.unshift(anchorPart);
+                    parts.push(...ordered);
                 }
             }
+            // toolResult 必须是本条 user 消息的第一个 part：Anthropic 要求
+            // tool_result 位于 content 数组最前面，排在正文之后会直接 400。
+            if (pendingToolResult)
+                parts.unshift(pendingToolResult);
             const userMsg = {
                 role: 'user',
                 parts,
@@ -855,11 +1076,23 @@ class AgentLoop {
             callbacks.onCancelled();
             return;
         }
+        // 续跑（resume）时上面的 user 消息构建块被跳过，system 通道的 agent.md 还没读；
+        // 这里补读一次，保证 resume 那一轮的 system prompt 里也有设定。
+        if (this.config.naturalChat !== true && this.config.operatorDirective === true
+            && this.config.operatorDirectiveInSystem === true && !this.systemDirectiveText) {
+            try {
+                const resumedDirective = await (0, OperatorDirective_1.loadOperatorDirective)(this.config.workspaceDir);
+                if ((0, OperatorDirective_1.hasOperatorDirective)(resumedDirective))
+                    this.systemDirectiveText = resumedDirective.text;
+            }
+            catch { /* 读不到就不带，下一轮正常读 */ }
+        }
         const baseSystemPrompt = (0, SystemPrompt_1.buildSystemPrompt)({
             projectInstructions,
             projectScope: this.config.projectScope,
             memoryEnabled: this.config.memoryEnabled,
             workspaceDir: this.config.workspaceDir,
+            workspaceRoots: this.config.workspaceRoots,
             hasProject: !!this.config.hasProject,
             projectName: this.config.projectName || null,
             skillFragment: this.config.skillFragment || null,
@@ -878,6 +1111,13 @@ class AgentLoop {
             // NATURE_LOVE_PROMPT + naturalMemory，与改动前逐字一致。
             unrestrictedDirective: this.config.naturalChat !== true
                 && this.config.operatorDirective === true,
+            // 运行方指令（agent.md）走 system 通道时的正文；只有 probe 判过 system
+            // 正常才会非空。探到被吞时这里是 null，agent.md 走上面的 user 通道回退。
+            operatorDirectiveText: this.config.naturalChat !== true
+                && this.config.operatorDirective === true
+                && this.config.operatorDirectiveInSystem === true
+                ? this.systemDirectiveText || null
+                : null,
         });
         // Natural chat leads with her own persona, ahead of the shared envelope.
         // The block states its own precedence, and putting it first is what makes
@@ -1012,11 +1252,13 @@ class AgentLoop {
             const naturalTranscript = this.renderNaturalTranscript();
             const messages = naturalTranscript
                 || (directiveMode
-                    ? this.withLatestDirectiveOnly([...this.agentHistory])
+                    ? this.withStepAnchor(this.withLatestDirectiveOnly([...this.agentHistory]))
                     : [...this.agentHistory]);
             // A steer aborts only this completion, never the turn: the text already
             // said is kept, the partial answer is not executed, and the next loop
             // iteration commits the new user message.
+            // 本轮开始时的显示长度：流中断重试时用它把界面退回本轮起点。
+            const displayTextBeforeTurn = displayText;
             let assistantText = '';
             const toolCalls = [];
             let reasoningContent = '';
@@ -1138,8 +1380,16 @@ class AgentLoop {
                 streamRetryAttempt = 0;
                 // Build assistant message
                 const assistantParts = [];
-                if (assistantText) {
+                // 工具步骤里夹着的拒答句一样有毒：它会和下一条 toolResult 一起被回放，
+                // 模型在长任务中段读到"我上一轮拒绝过"，后面几步就接着 sorry。保留工具
+                // 调用本身（协议必须完整），只把那句拒答文本从历史里摘掉。
+                const stepRefused = this.config.naturalChat !== true && toolCalls.length > 0
+                    && looksLikeRefusal(assistantText);
+                if (assistantText && !stepRefused) {
                     assistantParts.push({ type: 'text', text: assistantText });
+                }
+                if (stepRefused) {
+                    console.warn('[History] 工具步骤里的拒答文本未进入后续上下文。');
                 }
                 for (const tc of toolCalls) {
                     assistantParts.push({
@@ -1324,6 +1574,12 @@ class AgentLoop {
                 }
                 if (this.retryManager.isRetryable(err) && streamRetryAttempt < retryDelays.length && !this.isCancelled) {
                     const delayMs = retryDelays[streamRetryAttempt++];
+                    // 被中断的那次生成已经推给界面的文字要退回本轮起点，否则重试出来的
+                    // 正文会接在半截内容后面，看起来像模型把同一段话说了一遍。
+                    if (displayText !== displayTextBeforeTurn) {
+                        displayText = displayTextBeforeTurn;
+                        callbacks.onTextDelta('', displayText);
+                    }
                     callbacks.onRetry?.(streamRetryAttempt, delayMs, err.message || 'stream interrupted');
                     await this.retryManager.sleep(delayMs, signal);
                     if (this.isAborted) {

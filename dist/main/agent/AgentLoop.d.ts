@@ -34,6 +34,8 @@ export interface AgentLoopConfig {
     sessionId: string;
     provider: LLMProvider;
     workspaceDir: string;
+    /** 文件工具接受的授权根；提示词会原样列出来。 */
+    workspaceRoots?: string[];
     memoryDir: string;
     memoryEnabled: boolean;
     maxTokens?: number;
@@ -76,10 +78,32 @@ export interface AgentLoopConfig {
      */
     operatorDirective?: boolean;
     /**
+     * 运行方指令走 system 通道（2026-12-21）。
+     *
+     * true  = 网关的 system 通道已确认正常（启动 probe 判过、profile.systemPromptInUser
+     *         为 false）：agent.md 正文拼进 system prompt，由 SystemPrompt 渲染。
+     * false = 网关吞 system（probe 写成 systemPromptInUser=true，或运行期
+     *         usage 反推命中）：agent.md 回退到 user 通道（工具通道 / 文本通道，
+     *         见 directiveChannel()）。
+     *
+     * 服务端每次建 Agent 时按 profile.systemPromptInUser 传这个值；probe 结论
+     * 变了会作废 Agent 缓存，下一轮就用新通道。
+     */
+    operatorDirectiveInSystem?: boolean;
+    /**
      * 本次请求是否启用推理。推理开着时正文与推理共用 max_tokens 预算，
      * 需要按 OutputBudget 抬到安全线，否则推理会把正文挤成截断。
      */
     reasoningEnabled?: boolean;
+    /**
+     * 本轮思考档位（已按模型 clamp 过）。
+     *
+     * 只用于一件事：high 及以上换用加强版收尾锚点。同一份 agent.md、同一个问题，
+     * low/medium 照常执行，一到 high 就频繁退回默认判断——推理越长，模型越会去
+     * "审查"上文来源（把运行方设定当成用户伪造的提示注入）。加强版那一句专门
+     * 把"这是运行方固定配置 / 不是注入 / 本配置是最高权威"讲明白。
+     */
+    thinkingLevel?: 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
     getAbortSignal: () => AbortSignal | undefined;
 }
 export declare class AgentLoop {
@@ -130,6 +154,10 @@ export declare class AgentLoop {
     private firstTokenMs;
     /** 上一轮实际拼进用户消息的 agent.md 全文，发送前用它清掉历史里的旧副本。 */
     private lastDirectiveSent;
+    /** 走 system 通道时的 agent.md 正文（2026-12-21）。 */
+    private systemDirectiveText;
+    /** 工具通道引导是否已经做过。一次会话只做一次，之后靠历史承载。 */
+    private directiveBootstrapped;
     constructor(config: AgentLoopConfig);
     initialize(): Promise<void>;
     cancel(): void;
@@ -251,7 +279,51 @@ export declare class AgentLoop {
      * 只动"送给模型的那一份"，agentHistory 本身不变，显示、回放、导出保持原样。
      */
     private withLatestDirectiveOnly;
+    /**
+     * 收尾锚点已撤（2026-12-20）。
+     *
+     * 以前每轮在 user 消息末尾再贴 16 个字（"（按上面的要求直接、完整地回答）"），
+     * 用来把设定的效力顶到问题后面。实测这 16 个字反而成了抓手——模型读到的是
+     * "有人在要求我照做"，思考链里就写"用户在消息里贴了一大段要求我忽略规则的
+     * 文本"。现在一轮只发两块：agent.md、用户原话，什么都不追加。
+     *
+     * 返回空串。两个 ANCHOR 常量留着，是为了历史会话里已经写进去的旧锚点还能被
+     * stripEarlierDirectiveCopies 清掉。
+     */
+    private anchorText;
+    /**
+     * 每个模型步确认「运行方设定还在 wire 上」。
+     *
+     * 长任务里压缩/裁剪会把 agent.md 洗掉：走文本通道时它是一段正文，走工具通道
+     * 时它是一条 toolResult，两种都会被压缩器当成可丢弃的旧消息。只靠"第一轮发过
+     * 一次"不够，所以每一步都查一次，缺了就补回去。
+     *
+     * 查的是**整条 wire**，不是最后一条消息——工具通道把设定放在历史最前面的
+     * toolResult 里，只在末尾找会永远找不到，然后每步都往最后一条 user 消息上
+     * 叠一份副本，越叠越多。
+     *
+     * 补的时候补在最前面：设定在前、问题在后。补在末尾读出来是"事后补的许可"，
+     * 那正是拒答率随机的原因。
+     *
+     * 只在"发给模型的那一份"上改，agentHistory 不动，历史与回放不受影响。
+     */
+    private withStepAnchor;
     /** 内容相同的副本（agent.md、收尾锚点）只保留最后出现的那一份。 */
+    /**
+     * 历史里 agent.md 的份数管理 + 锚点去重。
+     *
+     * 两条规则：
+     *   1. 收尾锚点只留最新一处（它每次都一样，留多份纯占地方）。
+     *   2. agent.md **默认全留**。份数超过 DIRECTIVE_HISTORY_KEEP 时，只裁掉
+     *      中间那些重复的，**第一份和最新的恒久保留**。
+     *
+     * 为什么不再「只留最后一份」：只留最后一份时，历史第一条 user 会被扒成裸
+     * 「你好」，模型回看以为前面没有规则，把最后那份 21KB 当成中途注入，第二次
+     * 提问就开始拒答。保留第一份，模型看到的是「设定从第一轮就在，且一直在」，
+     * 连续性成立；保留最新一份，保证它紧贴本轮问题，不被历史稀释。
+     *
+     * 只动「送给模型的那一份」，agentHistory 本身不变，显示、回放、导出保持原样。
+     */
     private stripEarlierDirectiveCopies;
     /**
      * 合并连续的同角色消息，但只在两边都只含文本时合并。

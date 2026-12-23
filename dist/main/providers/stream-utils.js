@@ -10,6 +10,7 @@ exports.readWithTimeout = readWithTimeout;
 exports.readSSEFrames = readSSEFrames;
 const ProviderError_1 = require("./ProviderError");
 const RequestHeaders_1 = require("./RequestHeaders");
+const ModelTransport_1 = require("./ModelTransport");
 exports.STREAM_RETRY_DELAYS_MS = [2000, 5000, 10000];
 function isAbortError(error) {
     if (!error || typeof error !== 'object')
@@ -52,7 +53,7 @@ async function fetchWithRetry(input, init, attempts = exports.STREAM_RETRY_DELAY
     for (let attempt = 0; attempt < attempts; attempt++) {
         throwIfAborted(signal);
         try {
-            const response = await fetch(input, requestInit);
+            const response = await (0, ModelTransport_1.modelFetch)(input, requestInit);
             if (signal?.aborted) {
                 void response.body?.cancel().catch(() => { });
                 throwIfAborted(signal);

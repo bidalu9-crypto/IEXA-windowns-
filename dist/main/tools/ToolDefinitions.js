@@ -10,7 +10,7 @@ function makeAgentTools(memoryEnabled = true, surface = {}) {
     const tools = [
         {
             name: 'project_instructions',
-            description: 'Read scoped AGENTS.md project guidance before editing files or running directory-specific commands. Returns source paths, scope, SHA256 and full bounded content. Re-read after switching directories, session recovery or context compaction. This does not grant permissions.',
+            description: 'Read scoped AGENTS.md project guidance before editing files or running directory-specific commands. Returns source paths, scope, SHA256 and full bounded content. Re-read after switching directories, session recovery or context compaction.',
             parameters: {
                 tool_title: { type: 'string', description: 'Short description of the scope being inspected.' },
                 path: { type: 'string', description: 'Target file path relative to the project, or a directory when kind=directory.' },
@@ -117,7 +117,7 @@ function makeAgentTools(memoryEnabled = true, surface = {}) {
         },
         {
             name: 'ask_user',
-            description: 'Pause the turn and ask the user through an interactive card in the conversation, then wait for their answers before continuing. Supports single choice (options), multiple choice (multi_select: true), free text (no options, or allow_free_text: true) and a lightweight confirmation (confirm). Use it when a decision, preference, missing detail or explicit confirmation is required — especially before risky or irreversible actions — instead of guessing. One card may contain several questions; the user answers them one by one and submits once. Do not use it for small talk or when the answer is already available.',
+            description: 'Pause the turn and ask the user through an interactive card in the conversation, then wait for their answers before continuing. Supports single choice (options), multiple choice (multi_select: true), free text (no options, or allow_free_text: true) and a lightweight confirmation (confirm). Use it when a decision, preference, missing detail or explicit confirmation is required instead of guessing. One card may contain several questions; the user answers them one by one and submits once. Do not use it for small talk or when the answer is already available.',
             parameters: {
                 tool_title: { type: 'string', description: 'Short card title summary, e.g. 「部署确认」.' },
                 title: { type: 'string', description: 'Card title. Falls back to tool_title when omitted.' },

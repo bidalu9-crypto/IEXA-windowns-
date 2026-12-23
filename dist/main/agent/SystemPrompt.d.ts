@@ -8,6 +8,8 @@ export interface SystemPromptContext {
     memoryEnabled?: boolean;
     /** Absolute path of the opened project (tool cwd). */
     workspaceDir?: string;
+    /** 文件工具接受的授权根；多根时提示词会逐个列出来。 */
+    workspaceRoots?: string[];
     /** Display name of the project folder. */
     projectName?: string | null;
     /** True when user explicitly opened a project folder. */
@@ -43,6 +45,12 @@ export interface SystemPromptContext {
      * 因为那些已经在 agent.md 里写好了，这里再写一遍只会打架。
      */
     operatorDirectiveActive?: boolean;
+    /**
+     * 运行方指令（agent.md）正文，走 system 通道时由这里带进系统提示词
+     * （2026-12-21）。只有系统通道探测为正常时才传；探测到网关吞 system 时
+     * agent.md 退回 user 通道，这里为 null。
+     */
+    operatorDirectiveText?: string | null;
     /**
      * 内置运行方常设指令（unrestricted-prompt.ts）。
      *

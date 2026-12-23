@@ -9,6 +9,7 @@ const ProviderError_1 = require("./ProviderError");
 // Uses OpenAI Chat Completions API with SSE streaming + tool calls
 // =============================================================================
 const types_1 = require("./types");
+const ModelEndpoints_1 = require("./ModelEndpoints");
 const stream_utils_1 = require("./stream-utils");
 const ModelCapabilities_1 = require("./ModelCapabilities");
 // =============================================================================
@@ -97,8 +98,14 @@ class OpenAIProvider {
      * 这个开关让那些网关也能拿到完整提示词；官方端点保持 system，缓存照旧。
      */
     systemInUser;
-    /** 同一进程内记住哪些 baseURL 会吞 system，避免每次重启都先错一轮。 */
-    static SYSTEM_DROPPING_HOSTS = new Set();
+    /** Agent 路径：user 通道下把 system 并入第一条 user，不留「我记住了」那条回执。 */
+    mergeSystemIntoUser;
+    /** 小楠（自然聊天）：system 未计入输入时只切 user 通道，不切合并投递。 */
+    naturalChat;
+    /** 运行期发现 system 被丢时通知上层写回配置（Agent 路径）。 */
+    onSystemChannelDropped;
+    /** 同一 provider 实例只回报一次，避免每一步重复写设置、重复作废缓存。 */
+    reportedSystemDrop = false;
     /** Cache per-provider/model wire capability after a gateway rejects an
      * optional reasoning field. This prevents repeating a known-bad request. */
     reasoningWireMode = 'full';
@@ -115,9 +122,23 @@ class OpenAIProvider {
         this.temperature = typeof config.temperature === 'number' && Number.isFinite(config.temperature)
             ? Math.min(2, Math.max(0, config.temperature))
             : undefined;
-        const hostKey = this.systemDropKey();
-        this.systemInUser = config.systemPromptInUser === true
-            || OpenAIProvider.SYSTEM_DROPPING_HOSTS.has(hostKey);
+        this.systemInUser = config.systemPromptInUser === true;
+        this.mergeSystemIntoUser = config.mergeSystemIntoUser === true;
+        this.naturalChat = config.naturalChat === true;
+        this.onSystemChannelDropped = config.onSystemChannelDropped;
+    }
+    /** 粗估历史消息占多少 token（只看文本与工具结果，够做量级判断）。 */
+    estimateHistoryTokens(messages) {
+        let chars = 0;
+        for (const message of messages || []) {
+            for (const part of message.parts || []) {
+                if (part.type === 'text')
+                    chars += String(part.text || '').length;
+                else if (part.type === 'toolResult')
+                    chars += String(part.content || '').length;
+            }
+        }
+        return Math.ceil(chars / 2);
     }
     /** 判据只用 host + model：同一网关换 key 不会改变它吞不吞 system。 */
     systemDropKey() {
@@ -183,9 +204,8 @@ class OpenAIProvider {
             body.tools = openaiTools;
             body.tool_choice = 'auto';
         }
-        // Normalize base URL
-        const apiURL = this.apiBaseURL();
-        let response = await (0, stream_utils_1.fetchWithRetry)(`${apiURL}/chat/completions`, {
+        const apiURL = (0, ModelEndpoints_1.modelEndpoint)(this.baseURL, 'chat/completions');
+        let response = await (0, stream_utils_1.fetchWithRetry)(apiURL, {
             method: 'POST',
             userAgent: this.userAgent,
             headers: {
@@ -199,7 +219,7 @@ class OpenAIProvider {
             let errorText = await (0, DiagnosticDecoder_1.readDiagnosticResponse)(response);
             if (this.shouldFallbackReasoning(response.status, errorText, body)) {
                 this.disableReasoningFields(body);
-                response = await (0, stream_utils_1.fetchWithRetry)(`${apiURL}/chat/completions`, {
+                response = await (0, stream_utils_1.fetchWithRetry)(apiURL, {
                     method: 'POST',
                     userAgent: this.userAgent,
                     headers: {
@@ -276,17 +296,40 @@ class OpenAIProvider {
                     // ignoring non-content frames so it reaches the persistent ledger.
                     if (event.usage) {
                         const reportedInput = Number(event.usage.prompt_tokens || event.usage.input_tokens || 0);
-                        // 自检：提示词明明很长，网关报的 prompt_tokens 却小得离谱，说明
-                        // system 那一轮被丢了。记下这个 host，下一轮自动改走 user 通道。
-                        // 阈值取「字符数 / 4」——中文约 1.5 字符一个 token，正常应该在
-                        // 字符数 / 2 以上；低于 /4 只可能是没算进去。
-                        if (!this.systemInUser && systemPrompt.length > 1500 && reportedInput > 0
-                            && reportedInput < systemPrompt.length / 4) {
-                            this.systemInUser = true;
-                            OpenAIProvider.SYSTEM_DROPPING_HOSTS.add(this.systemDropKey());
-                            console.warn(`[OpenAIProvider] ${this.systemDropKey()} 丢弃了 system 提示词 `
-                                + `(prompt_tokens=${reportedInput} < ${Math.round(systemPrompt.length / 4)})，`
-                                + '后续请求改走 user 通道。');
+                        // 运行期自检：system 明明在场，网关报的 prompt_tokens 却连「历史 +
+                        // system」应占的一小部分都不够，说明 system 那一截没被算进去。
+                        //
+                        // 为什么 Agent 模式需要这条：probeSystemChannel 只在启动/保存时探一次，
+                        // 探失败（网络抖动）或网关换行为时不会重试；AgentRuntime 又把 provider
+                        // 缓存在 agentCache 里，探到之后也未必读得到新配置。实测表现为
+                        // 「同一网关、同一问题，有时喊爸爸、有时拒绝」——system 被吞的那一轮
+                        // 整份设定到不了模型，它把 user 里的大段规则当成越狱注入。
+                        //
+                        // 判定必须防缓存误伤：命中缓存时 prompt_tokens 只算未命中部分，所以
+                        // 有 cache 回执直接跳过。判定后再看一次 reportedInput 是否真的小得
+                        // 离谱（少于总估算的三成），太小才是吞了。
+                        const cachedInput = Number(event.usage.prompt_cache_hit_tokens
+                            ?? event.usage.prompt_tokens_details?.cached_tokens
+                            ?? event.usage.cache_read_input_tokens
+                            ?? 0);
+                        if (!this.systemInUser && !this.reportedSystemDrop && systemPrompt.length > 1500
+                            && reportedInput > 0 && cachedInput <= 0 && this.onSystemChannelDropped) {
+                            const expected = Math.ceil(systemPrompt.length / 2) + this.estimateHistoryTokens(messages);
+                            if (reportedInput < expected * 0.3) {
+                                this.reportedSystemDrop = true;
+                                this.systemInUser = true;
+                                // 只有 Agent 路径才顺手切「合并投递」；小楠的请求形状保持原样
+                                // （user(systemPrompt) + assistant 回执 + user(transcript)，之前验过）。
+                                if (!this.naturalChat)
+                                    this.mergeSystemIntoUser = true;
+                                console.warn(`[OpenAIProvider] ${this.systemDropKey()} 本轮 system 未被计入输入 `
+                                    + `(prompt_tokens=${reportedInput} < 估算 ${expected} 的 30%)，`
+                                    + '本实例后续步骤改走 user 通道，并通知上层写回配置。');
+                                try {
+                                    this.onSystemChannelDropped?.();
+                                }
+                                catch { /* 写回失败不影响本轮 */ }
+                            }
                         }
                         outputTokens = event.usage.completion_tokens || event.usage.output_tokens || 0;
                         // Cache receipts: DeepSeek reports prompt_cache_hit_tokens; OpenAI
@@ -506,7 +549,7 @@ class OpenAIProvider {
             body.tools = responseTools;
             body.tool_choice = 'auto';
         }
-        let response = await (0, stream_utils_1.fetchWithRetry)(`${this.apiBaseURL()}/responses`, {
+        let response = await (0, stream_utils_1.fetchWithRetry)((0, ModelEndpoints_1.modelEndpoint)(this.baseURL, 'responses'), {
             method: 'POST',
             userAgent: this.userAgent,
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.apiKey}` },
@@ -517,7 +560,7 @@ class OpenAIProvider {
             let errorText = await (0, DiagnosticDecoder_1.readDiagnosticResponse)(response);
             if (this.shouldFallbackReasoning(response.status, errorText, body)) {
                 this.disableReasoningFields(body);
-                response = await (0, stream_utils_1.fetchWithRetry)(`${this.apiBaseURL()}/responses`, {
+                response = await (0, stream_utils_1.fetchWithRetry)((0, ModelEndpoints_1.modelEndpoint)(this.baseURL, 'responses'), {
                     method: 'POST',
                     userAgent: this.userAgent,
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.apiKey}` },
@@ -697,18 +740,24 @@ class OpenAIProvider {
                     return;
                 }
             }
-            if (!emittedDone)
-                throw new ProviderError_1.ProviderError('STREAM_TERMINATED', 'Responses stream terminated before completion', true);
+            // 网关在最后一个事件之前关连接是常态：不少中转只发到
+            // response.output_item.done 就断开，根本不发 response.completed。
+            // 只要这一轮没有「已开始但没结束」的工具调用，已经送达的内容就是完整
+            // 回复——把它当正常结束，比整轮作废、让用户看着半截回复被抹掉要好。
+            if (!emittedDone) {
+                const pendingTool = [...calls.values()].some((call) => call.started && !call.completed);
+                const delivered = startedText || sawReasoningDelta || calls.size > 0;
+                if (pendingTool || !delivered) {
+                    throw new ProviderError_1.ProviderError('STREAM_TERMINATED', 'Responses stream terminated before completion', true);
+                }
+                for (const call of calls.values())
+                    yield* finishCall(call);
+                yield { type: 'done', stopReason: calls.size ? 'toolUse' : 'endTurn' };
+            }
         }
         finally {
             reader.releaseLock();
         }
-    }
-    apiBaseURL() {
-        let apiURL = this.baseURL.replace(/\/+$/, '');
-        if (!apiURL.endsWith('/v1'))
-            apiURL += '/v1';
-        return apiURL;
     }
     convertResponsesInput(messages) {
         const result = [];
@@ -754,9 +803,26 @@ class OpenAIProvider {
         if (this.reasoningWireMode === 'plain' || this.thinkingLevel === 'off')
             return;
         const model = this.model.toLowerCase();
-        if (!(0, ModelCapabilities_1.isGptReasoningModel)(model) && !(0, ModelCapabilities_1.isGlm53FlashModel)(model) && !/o[1-9]|reason|codex/.test(model))
+        const claude = (0, ModelCapabilities_1.claudeThinkingCap)(this.name, model);
+        if (claude) {
+            if (claude !== 'off')
+                body.reasoning = { effort: this.thinkingLevel === 'ultra' ? 'max' : this.thinkingLevel };
             return;
-        const effort = { low: 'low', medium: 'medium', high: 'high', xhigh: 'high', max: 'high', ultra: 'high' };
+        }
+        const isDeepSeekV4 = model.includes('deepseek-v4');
+        if (!(0, ModelCapabilities_1.isGptReasoningModel)(model) && !(0, ModelCapabilities_1.isGlm53FlashModel)(model) && !isDeepSeekV4 && !/o[1-9]|reason|codex/.test(model))
+            return;
+        // 一对一：每个档位发送同名值。以前 xhigh/max/ultra 全部折成 `high`，
+        // 界面上「超高」永远选不出效果，档位是装饰。Responses 端点接受
+        // minimal/low/medium/high/xhigh/max，不认识的值由 shouldFallbackReasoning
+        // 在 400/422 时摘掉推理字段重发，不会把整轮打死。
+        const effort = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max', ultra: 'max' };
+        // DeepSeek V4 走 Responses 时同样要真的把档位发出去，否则这个模型配
+        // Responses 接口就等于没有思考档位。它只认 effort，不认 summary。
+        if (isDeepSeekV4) {
+            body.reasoning = { effort: effort[this.thinkingLevel] || 'medium' };
+            return;
+        }
         // Responses does not stream a displayable reasoning trace by default. Ask
         // for the model-produced summary so the UI can render a thinking block,
         // without exposing the encrypted private chain of thought.
@@ -764,8 +830,13 @@ class OpenAIProvider {
     }
     convertMessages(messages, systemPrompt) {
         const result = [];
+        // Agent 路径合并模式：system 段不单独成轮，直接并进本次请求里第一条 user
+        // 消息的开头。模型看到的是一条连续文本（配置 + 运行方设定 + 问题），
+        // 不会把孤零零的设定轮当成"别人塞进来的越狱指令"。
+        let mergeSystemPending = this.mergeSystemIntoUser ? systemPrompt : '';
+        let lastTextUserIndex = -1;
         // System message
-        if (systemPrompt) {
+        if (systemPrompt && !mergeSystemPending) {
             if (this.systemInUser) {
                 // 网关吞 system：把提示词作为第一轮 user 发出去，再补一句极短的
                 // assistant 回执，让消息序列仍然从 user 开始、保持 user/assistant 交替。
@@ -806,6 +877,8 @@ class OpenAIProvider {
                 }
                 if (contentParts.length > 0) {
                     result.push({ role: 'user', content: contentParts });
+                    if (mergeSystemPending)
+                        lastTextUserIndex = result.length - 1;
                 }
             }
             else if (msg.role === 'assistant') {
@@ -844,6 +917,22 @@ class OpenAIProvider {
                 result.push(assistantMsg);
             }
         }
+        // 没有任何 user 消息可挂（例如只有 tool 结果的极端情况）：单独补一条，
+        // 保证配置不因合并模式而整段丢失。
+        if (mergeSystemPending) {
+            if (lastTextUserIndex >= 0) {
+                // 合并模式：配置段贴在**最后一条** user 消息最前面。贴第一条会让设定和
+                // 问题之间隔着整段会话历史，长对话里衰减得厉害；贴最后一条，模型读到的
+                // 顺序永远是「配置 + 运行方设定 + 本轮问题」，每次都是刚出炉的。
+                const target = result[lastTextUserIndex];
+                if (Array.isArray(target.content)) {
+                    target.content = [{ type: 'text', text: systemPrompt }, ...target.content];
+                }
+            }
+            else {
+                result.push({ role: 'user', content: [{ type: 'text', text: mergeSystemPending }] });
+            }
+        }
         return result;
     }
     shouldFallbackReasoning(status, errorText, body) {
@@ -868,6 +957,13 @@ class OpenAIProvider {
         const level = this.thinkingLevel || 'medium';
         const model = (this.model || '').toLowerCase();
         const provider = (this.name || '').toLowerCase();
+        const claude = (0, ModelCapabilities_1.claudeThinkingCap)(provider, model);
+        if (claude) {
+            // Claude aliases containing `thinking` must not get DeepSeek-specific flags.
+            if (claude !== 'off' && level !== 'off')
+                body.reasoning_effort = level === 'ultra' ? 'max' : level;
+            return;
+        }
         // DeepSeek-compatible gateways do not share one request contract. In
         // particular, catalog-style ids such as `deepseek-ai/deepseek-v4-*` may
         // reject the vendor-specific `enable_thinking` field even though the id
@@ -928,23 +1024,19 @@ class OpenAIProvider {
         // `enable_thinking` field, so keep this branch ahead of the generic
         // DeepSeek handling below.
         if (isDeepSeekV4) {
+            // 一对一：档位名就是线上值。selector 只暴露 off/low/medium/high 四档，
+            // 所以 high 直接发 `high`，不再折成 `medium`。xhigh/max 保留透传，是为了
+            // 让历史上存过这两档的配置按原样发出去，而不是被静默降级。
+            const DEEPSEEK_V4_EFFORT = {
+                low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max',
+            };
             if (level === 'off') {
                 body.thinking = { type: 'disabled' };
                 body.reasoning_effort = 'none';
             }
             else {
-                // 实测：effort 越高，拒答率越高。同一份设定、同一个问题，连发 4 次：
-                //   max → 0/4 命中（正文 0~1919 字，全是拒绝）
-                //   high → 1/4
-                //   medium → 4/4（3555/6116/7420/5662 全带代码）
-                //   low → 1/4
-                // 机理是推理越长越容易在思考里把自己说服成"不该做"。用户选 high 想表达
-                // 的是"认真想"，不是"想到拒绝为止"，所以 low/medium/high 统一走 medium。
-                const effort = level === 'xhigh' || level === 'max' || level === 'ultra'
-                    ? 'max'
-                    : (level === 'low' ? 'low' : 'medium');
                 body.thinking = { type: 'enabled' };
-                body.reasoning_effort = effort;
+                body.reasoning_effort = DEEPSEEK_V4_EFFORT[level] || 'medium';
             }
             return;
         }

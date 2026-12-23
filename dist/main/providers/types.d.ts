@@ -188,9 +188,39 @@ export interface ProviderConfig {
      * 把系统提示词并入用户消息发送。
      *
      * 给那些会丢弃 system 轮的网关用（workbuddy2api、部分 newapi/sub2api 号池）。
-     * 不设时由 provider 自己检测：prompt_tokens 明显对不上提示词长度就自动切过去。
+     * probeSystemChannel 探到被吞会写 true（启动时探）。
      */
     systemPromptInUser?: boolean;
+    /**
+     * 运行期发现「这个网关这一轮把 system 丢了」时的回调。
+     *
+     * 探测（probeSystemChannel）能在启动时看出来，但它需要多打一次请求、而且
+     * 网络抖动时可能判不出来。这条是兜底：Agent 模式实跑一轮，prompt_tokens
+     * 明显少于「历史 + 系统提示词」应当占的量，就说明 system 那截没被算进去。
+     * provider 立刻切 user 通道（本轮之后的步骤生效），并回调上层把结论写回
+     * profile.systemPromptInUser、同时作废用旧配置建出来的 Agent 缓存。
+     */
+    onSystemChannelDropped?: () => void;
+    /**
+     * Agent 模式专用：走 user 通道时，把系统提示词直接并进最后一条 user
+     * 消息的开头，不再单独发一条 system 轮 + assistant 回执。
+     *
+     * 实测（wb2api 的 glm-5.4 / deepseek-v4.1-flash）：单独那条「设定 user 消
+     * 息」容易被模型读成越狱注入，合并进同一条消息后它只看到一份「客户端配
+     * 置 + 运行方设定 + 问题」的连续文本，称呼命中率从 0~1/4 升到 3~4/4。
+     * 小楠路径不设置这个标志，请求形状保持原样。
+     */
+    mergeSystemIntoUser?: boolean;
+    /**
+     * 小楠（自然聊天）路径的标志。
+     *
+     * 只用来两件事：
+     *   1. 运行期发现「这一轮 system 没被算进输入」时，她只切 user 通道，
+     *      不切「合并投递」——她的请求形状保持
+     *      user(systemPrompt) + assistant 回执 + user(transcript)；
+     *   2. 允许把结论写回 profile（和 Agent 同一条兜底）。
+     */
+    naturalChat?: boolean;
     /**
      * 采样温度。
      *

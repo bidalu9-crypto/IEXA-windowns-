@@ -42,7 +42,9 @@ export interface AgentRuntimeConfig extends Omit<AgentLoopConfig, 'toolRuntime' 
         scheduler: TaskScheduler;
         defaultProfile: () => string;
         defaultSession: () => string;
-    };
+    }; /** 文件工具的根策略：'selected-roots' 时 selectedRoots 里每个目录都算合法根。 */
+    pathMode?: 'workspace' | 'selected-roots';
+    selectedRoots?: readonly string[];
 }
 export interface AgentRequest {
     message: string;

@@ -1,3 +1,9 @@
+/**
+ * Workbench terminal sessions.
+ *
+ * This is the human-facing terminal. Agent shells are a different manager and
+ * are never reachable from here, so a person cannot type into a model's tty.
+ */
 import * as http from 'http';
 import { URL } from 'url';
 import { TerminalManager } from '../terminals/TerminalManager';

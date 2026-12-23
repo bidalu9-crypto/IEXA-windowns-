@@ -22,13 +22,21 @@ export declare class OpenAIProvider {
      * 这个开关让那些网关也能拿到完整提示词；官方端点保持 system，缓存照旧。
      */
     private systemInUser;
-    /** 同一进程内记住哪些 baseURL 会吞 system，避免每次重启都先错一轮。 */
-    private static readonly SYSTEM_DROPPING_HOSTS;
+    /** Agent 路径：user 通道下把 system 并入第一条 user，不留「我记住了」那条回执。 */
+    private mergeSystemIntoUser;
+    /** 小楠（自然聊天）：system 未计入输入时只切 user 通道，不切合并投递。 */
+    private readonly naturalChat;
+    /** 运行期发现 system 被丢时通知上层写回配置（Agent 路径）。 */
+    private onSystemChannelDropped?;
+    /** 同一 provider 实例只回报一次，避免每一步重复写设置、重复作废缓存。 */
+    private reportedSystemDrop;
     /** Cache per-provider/model wire capability after a gateway rejects an
      * optional reasoning field. This prevents repeating a known-bad request. */
     private reasoningWireMode;
     readonly defaultMaxTokens: number;
     constructor(config: ProviderConfig);
+    /** 粗估历史消息占多少 token（只看文本与工具结果，够做量级判断）。 */
+    private estimateHistoryTokens;
     /** 判据只用 host + model：同一网关换 key 不会改变它吞不吞 system。 */
     private systemDropKey;
     /**
@@ -44,7 +52,6 @@ export declare class OpenAIProvider {
     /** OpenAI Responses API (/v1/responses) serializer + SSE parser.
      * This is a separate wire protocol, not a renamed Chat Completions route. */
     private streamResponses;
-    private apiBaseURL;
     private convertResponsesInput;
     private convertResponsesTools;
     private applyResponsesThinkingLevel;

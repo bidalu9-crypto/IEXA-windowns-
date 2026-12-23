@@ -43,6 +43,8 @@ export interface PersistedPulse {
     lastSentAt: number;
     boostTicks: number;
     lastRollMark: number;
+    /** 欲望通道走过的最小点。旧文件没有这个字段，按 0 处理。 */
+    lastDesireMark?: number;
     deepSadPending: boolean;
     immediateLeft: number;
     /** 预计吐完的时刻。旧文件没有这个字段，按 0 处理。 */
@@ -58,13 +60,29 @@ export declare class NaturalChat {
     private readonly fire;
     /** Optional: keeps the schedule alive across a restart. */
     private readonly persistence?;
+    /**
+     * 可选：欲望通道。没传就退回 fire。
+     *
+     * 单独一条是因为它的提示词不一样——普通主动的收尾会让她「换个话题」，
+     * 欲望通道要她「接着往下要」。共用同一个回调就等于两套场景挤一段文案，
+     * 那正是她主动开口只说关心的原因。
+     */
+    private readonly fireDesire?;
     private readonly states;
     private readonly inFlight;
     constructor(
     /** Produce one unprompted line. Return true when a message was delivered. */
     fire: (sessionId: string) => Promise<boolean>, 
     /** Optional: keeps the schedule alive across a restart. */
-    persistence?: PulsePersistence | undefined);
+    persistence?: PulsePersistence | undefined, 
+    /**
+     * 可选：欲望通道。没传就退回 fire。
+     *
+     * 单独一条是因为它的提示词不一样——普通主动的收尾会让她「换个话题」，
+     * 欲望通道要她「接着往下要」。共用同一个回调就等于两套场景挤一段文案，
+     * 那正是她主动开口只说关心的原因。
+     */
+    fireDesire?: ((sessionId: string) => Promise<boolean>) | undefined);
     /**
      * Re-arm the pulses that were running when the process stopped.
      *
@@ -115,5 +133,13 @@ export declare class NaturalChat {
     };
     private arm;
     private tick;
+    /**
+     * 起一条主动发言。普通排期和欲望通道共用这一段：inFlight 去重、吐气泡窗口、
+     * 二十条上限都在这里，两个通道各自只负责「什么时候该开口」。
+     *
+     * 返回是否真的发出去了。没发出去不抛错——一条没发成的主动发言就是一次
+     * 错过的机会，不该让心跳停掉。
+     */
+    private fireOnce;
 }
 //# sourceMappingURL=NaturalChat.d.ts.map
