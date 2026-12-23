@@ -12,6 +12,8 @@
 
 [![Telegram 频道](https://img.shields.io/badge/Telegram-iexa__agent-26A5E4?logo=telegram&logoColor=white)](https://t.me/iexa_agent)
 
+[![加入QQ群 1125339164 获取安装包](https://img.shields.io/badge/%E5%8A%A0%E5%85%A5QQ%E7%BE%A4-1125339164%20%E8%8E%B7%E5%8F%96%E5%AE%89%E8%A3%85%E5%8C%85-12B7F5?logo=tencentqq&logoColor=white)](https://qm.qq.com/q/hamrH8w86c)
+
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows&logoColor=white)](#)
 [![Electron](https://img.shields.io/badge/Electron-44-47848F?logo=electron&logoColor=white)](#)
 [![Node](https://img.shields.io/badge/Node-%E2%89%A5%2022.13-339933?logo=node.js&logoColor=white)](#)
