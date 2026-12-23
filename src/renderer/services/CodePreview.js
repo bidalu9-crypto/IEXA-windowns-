@@ -203,9 +203,12 @@ const CODE_PREVIEW_LINE_LIMIT = 4000;
     header.append(lead, actions);
     host.appendChild(header);
     host.tabIndex = -1;
-    host.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') closePreview();
-    });
+    host.onkeydown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closePreview();
+      }
+    };
     return { host, nameEl, metaEl, wrap };
   }
 
@@ -239,6 +242,7 @@ const CODE_PREVIEW_LINE_LIMIT = 4000;
   }
 
   function closePreview() {
+    if (typeof root.closeFilePreview === 'function') return root.closeFilePreview();
     const host = document.getElementById('filesPreview');
     if (!host) return;
     host.dataset.open = 'false';

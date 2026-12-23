@@ -1,0 +1,162 @@
+/* One tempo for gestures, surface changes and the composer. The workbench
+   motion preference already disables CSS animations and transitions globally. */
+:root {
+  --motion-ease: cubic-bezier(.22,.68,.22,1);
+  --motion-enter: 360ms;
+  --motion-fast: 220ms;
+}
+
+.workbench-shell .view.active.is-entering {
+  animation-duration: var(--motion-enter);
+  animation-timing-function: var(--motion-ease);
+}
+.workbench-shell .input-actions :is(#sendBtn, #stopBtn) {
+  width: calc(32px * var(--ui-icon-scale, 1));
+  height: calc(32px * var(--ui-icon-scale, 1));
+  transition: background-color var(--motion-fast), scale var(--motion-fast) var(--motion-ease);
+}
+.workbench-shell .input-actions :is(#sendBtn, #stopBtn):active:not(:disabled) { scale: .92; }
+.workbench-shell .input-actions #sendBtn .send-icon,
+.workbench-shell .input-actions #sendBtn:is(:hover,:active) .send-icon,
+.workbench-shell .input-actions #stopBtn::before {
+  animation: action-arrive var(--motion-enter) var(--motion-ease);
+  transition: translate var(--motion-fast) var(--motion-ease);
+}
+.workbench-shell .input-actions #sendBtn:hover:not(:disabled) .send-icon { translate: 1px -1px; }
+.workbench-shell .input-actions #stopBtn::before { border-radius: 2px; }
+.workbench-shell .input-actions #stopBtn::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: color-mix(in srgb, var(--text-primary) 58%, transparent);
+  border-right-color: color-mix(in srgb, var(--text-primary) 22%, transparent);
+  animation: action-wait 2.4s cubic-bezier(.36,.24,.64,.76) infinite;
+  pointer-events: none;
+}
+.workbench-shell .input-actions #stopBtn[aria-busy="true"] { cursor: wait; }
+.workbench-shell .input-actions #stopBtn[aria-busy="true"]::before {
+  scale: .68;
+  opacity: .76;
+  border-radius: 50%;
+  transition: scale 320ms var(--motion-ease), border-radius 320ms, opacity 320ms;
+}
+@keyframes action-arrive { from { scale: .64; opacity: .25; } to { scale: 1; opacity: 1; } }
+@keyframes action-wait { to { rotate: 1turn; } }
+@keyframes session-arrive { from { background-color: transparent; } }
+.sidebar .session-item.is-selected-now { animation: session-arrive var(--motion-enter) var(--motion-ease); }
+.workbench-shell .session-menu { animation: ds-pop-in 300ms var(--motion-ease); }
+
+/* Toolbar buttons keep their own ink (permission, reasoning and balance).
+   Move the contents without shifting the hit targets or adjacent controls. */
+.workbench-shell .model-bar {
+  --bar-lift: -1px;
+  --bar-press: .955;
+  --bar-zoom: scale(1.16);
+}
+html[data-motion="reduced"] .workbench-shell .model-bar {
+  --bar-lift: 0px;
+  --bar-press: none;
+  --bar-zoom: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .workbench-shell .model-bar {
+    --bar-lift: 0px;
+    --bar-press: none;
+    --bar-zoom: none;
+  }
+}
+.workbench-shell .model-bar :is(.model-selector,.thinking-level-btn,.context-compaction-btn,
+  .permission-mode-btn,.checkpoint-btn,.context-progress,.balance-chip,.fast-mode-btn) {
+  transition: scale 190ms var(--motion-ease), background-color 180ms var(--motion-ease),
+    color 180ms, border-color 180ms, box-shadow 180ms;
+  &:enabled:active {
+    scale: var(--bar-press);
+    transition-duration: 95ms;
+  }
+  &:enabled:is(:hover,:focus-visible,[aria-expanded="true"]):not(.fast-mode-btn) {
+    background-color: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  }
+  &:enabled[aria-expanded="true"] {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 16%, transparent);
+  }
+  & > :is(svg,.thinking-level-icon) {
+    transform-origin: center;
+    transition: transform 205ms var(--motion-ease);
+  }
+  &:enabled:is(:hover,:focus-visible) > :is(svg,.thinking-level-icon) {
+    transform: var(--bar-zoom);
+  }
+  & > span:not([aria-hidden],.context-progress-tooltip) {
+    transition: translate 205ms var(--motion-ease);
+  }
+  &:enabled:is(:hover,:focus-visible,[aria-expanded="true"]) > span:not([aria-hidden],.context-progress-tooltip) {
+    translate: 0 var(--bar-lift);
+  }
+  & > :is(.thinking-level-chevron,.model-selector-chevron) {
+    margin-top: 0;
+    transform: translateY(-1.5px) rotate(45deg);
+    transition: transform 205ms var(--motion-ease), opacity 170ms;
+  }
+  &[aria-expanded="true"] > :is(.thinking-level-chevron,.model-selector-chevron) {
+    transform: translateY(1.5px) rotate(225deg);
+    opacity: 1;
+  }
+}
+.workbench-shell .model-bar .context-progress-tooltip {
+  transition: opacity 135ms var(--motion-ease), transform 135ms var(--motion-ease), visibility 135ms;
+}
+/* The pressed ring's scale creates a stacking context. Keep the whole context
+   above the input actions, also while its tooltip fades away on release. */
+.workbench-shell .model-bar .context-progress { z-index: 95; }
+@media (min-width: 761px) {
+  .workbench-shell:not([data-mobile-client="paired"]) .model-bar {
+    & > :is(.permission-mode-wrap,.balance-wrap,.proactive-mode-wrap):has([aria-expanded="true"]) {
+      z-index: 75;
+    }
+    & :is(.context-compaction-menu,.model-selector-menu) { min-width: 0; }
+    & :is(.permission-mode-menu,.proactive-mode-menu) {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+  }
+}
+.workbench-shell .context-progress:is(:hover,:focus-visible) .context-progress-tooltip {
+  transition-duration: 190ms;
+}
+.workbench-shell .context-progress-value {
+  transition: stroke-dasharray 420ms var(--motion-ease), stroke 220ms;
+}
+
+/* Transition a scalar separately from the geometry. The placement probe can
+   then ignore scale/translate without cancelling or restarting the entrance. */
+@property --iexa-menu-progress {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+.workbench-shell :is(.model-selector-menu,.thinking-level-menu,.context-compaction-menu,
+  .permission-mode-menu,.checkpoint-popover,.balance-popover) {
+  --menu-duration: 205ms;
+  animation: none;
+  transform-origin: center bottom;
+  translate: 0 calc(5px * (1 - var(--iexa-menu-progress)));
+  scale: calc(.98 + .02 * var(--iexa-menu-progress));
+  transition: opacity var(--menu-duration) var(--motion-ease),
+    --iexa-menu-progress var(--menu-duration) var(--motion-ease),
+    display var(--menu-duration) allow-discrete;
+  &.is-measuring { scale: none; translate: none; }
+  &:is(.thinking-level-menu,.balance-popover) { transform-origin: 80% bottom; }
+  &:is([hidden], [aria-expanded="false"] + *) {
+    --menu-duration: 135ms;
+    --iexa-menu-progress: 0;
+    opacity: 0;
+    pointer-events: none;
+    interactivity: inert;
+  }
+  @starting-style {
+    --iexa-menu-progress: 0;
+    opacity: 0;
+  }
+}

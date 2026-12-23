@@ -1,5 +1,6 @@
 import { readDiagnosticResponse } from '../encoding/DiagnosticDecoder';
 import { ProviderError } from './ProviderError';
+import { clampThinkingLevel } from './ModelCapabilities';
 // =============================================================================
 // iExA PC - Anthropic Provider
 // Mirrors iOS AnthropicAgentProvider.swift + AnthropicProvider.swift
@@ -24,7 +25,7 @@ export class AnthropicProvider {
     this.apiKey = config.apiKey;
     this.userAgent = config.userAgent;
     this.baseURL = (config.baseURL || 'https://api.anthropic.com').replace(/\/+$/, '');
-    this.thinkingLevel = config.thinkingLevel || 'medium';
+    this.thinkingLevel = clampThinkingLevel(config.thinkingLevel || 'medium', 'anthropic', config.model);
   }
 
   async *streamMessage(
@@ -57,7 +58,10 @@ export class AnthropicProvider {
     // Claude 4.6+ and 5.x use adaptive thinking; the old budget_tokens
     // option is incompatible with these models. No beta header is required
     // for the GA Messages API or tool use.
-    const model = this.model.toLowerCase();
+    // Normalize only for capability detection; keep the supplied ID on the wire.
+    const model = this.model.toLowerCase().replace(/[._\s/:@]/g, '-')
+      .replace(/^.*?(?:^|-)claude-/, 'claude-')
+      .replace(/^(opus|sonnet)-/, 'claude-$1-');
     const adaptive = /^claude-(?:opus|sonnet)-(?:[5-9](?:-|$)|4-(?:[6-9]|[1-9][0-9])(?:-|$))/.test(model);
     if (adaptive) {
       const opus55 = /^claude-opus-5-5(?:-|$)/.test(model);

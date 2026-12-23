@@ -136,11 +136,7 @@ function applyConsecutiveToolFoldSetting(enabled) {
   document.documentElement.setAttribute('data-collapse-tools', enabled ? 'on' : 'off');
   try { localStorage.setItem('iexa-collapse-tools', enabled ? 'on' : 'off'); } catch { /* current window still applies it */ }
   document.querySelectorAll('.tool-steps').forEach((host) => {
-    const summary = [...host.children].find((node) => node.classList?.contains('task-summary'));
-    if (summary) {
-      applyConsecutiveToolFold(host, summary, railShouldCollapse(host, summary));
-      summary.hidden = !enabled;
-    }
+    host.classList.remove('rail-motion');
     refreshToolGroupSummary(host);
   });
 }
@@ -219,6 +215,7 @@ function createTaskSummary(toolCount) {
     const collapsed = !host.classList.contains('is-collapsed');
     summary.dataset.userExpanded = collapsed ? '' : 'true';
     summary.dataset.userCollapsed = collapsed ? 'true' : '';
+    host.classList.add('rail-motion');
     applyConsecutiveToolFold(host, summary, collapsed);
   });
   return summary;
@@ -244,6 +241,7 @@ function attachToolGroupSummary(host) {
 /** Keep this turn's rail open while its tools are the current activity. */
 function expandToolGroup(host) {
   if (!host) return;
+  if (host.isConnected && consecutiveToolFoldEnabled()) host.classList.add('rail-motion');
   host.dataset.autoOpen = 'true';
   refreshToolGroupSummary(host);
 }
@@ -252,6 +250,7 @@ function expandToolGroup(host) {
 function collapseActiveToolGroups() {
   if (!currentAssistantMsg) return;
   currentAssistantMsg.querySelectorAll('.tool-steps[data-auto-open="true"]').forEach((host) => {
+    if (host.isConnected && consecutiveToolFoldEnabled()) host.classList.add('rail-motion');
     delete host.dataset.autoOpen;
     refreshToolGroupSummary(host);
   });
@@ -365,30 +364,12 @@ function extractPartialStringValue(key, json) {
   return out;
 }
 
-/** Prefer model tool_title; fall back to a short primary-arg preview. */
+/** Arguments already appear in tool-meta. Keep a distinct verb on the left. */
 function toolLiveTitle(name, argsOrJson) {
-  let title = null;
-  let preview = null;
-  if (argsOrJson && typeof argsOrJson === 'object') {
-    if (argsOrJson.tool_title) title = String(argsOrJson.tool_title);
-    if (name === 'shell_execute' && argsOrJson.command) preview = String(argsOrJson.command);
-    else if ((name === 'file_read' || name === 'file_write' || name === 'file_edit') && argsOrJson.path) preview = String(argsOrJson.path);
-    else if (name === 'browser_fetch' && argsOrJson.url) preview = String(argsOrJson.url);
-    else if (name === 'memory_get' && argsOrJson.keywords) preview = String(argsOrJson.keywords);
-  } else if (typeof argsOrJson === 'string') {
-    title = extractPartialStringValue('tool_title', argsOrJson);
-    if (name === 'shell_execute') preview = extractPartialStringValue('command', argsOrJson);
-    else if (name === 'file_read' || name === 'file_write' || name === 'file_edit') preview = extractPartialStringValue('path', argsOrJson);
-    else if (name === 'browser_fetch') preview = extractPartialStringValue('url', argsOrJson);
-    else if (name === 'memory_get') preview = extractPartialStringValue('keywords', argsOrJson);
-    else if (name === 'memory_write') preview = extractPartialStringValue('content', argsOrJson);
-  }
-  if (title && title.trim()) return title.trim();
-  if (preview && preview.trim()) {
-    const one = preview.trim().replace(/\s+/g, ' ');
-    return one.length > 48 ? one.slice(0, 48) + '…' : one;
-  }
-  return toolDisplayName(name);
+  const title = typeof argsOrJson === 'string'
+    ? extractPartialStringValue('tool_title', argsOrJson)
+    : argsOrJson?.tool_title;
+  return typeof title === 'string' && title.trim() || toolDisplayName(name);
 }
 
 function ensureAssistantMessage() {
@@ -398,7 +379,7 @@ function ensureAssistantMessage() {
   return currentAssistantMsg;
 }
 
-function showWaitingIndicator() {
+function showWaitingIndicator(phase = 'waiting') {
   // A cancel request can race with late tool/stream events. Once stopping has
   // started, the old turn must never recreate the "iExA正在处理..." surface.
   const runtime = currentSessionId ? runtimeForSession(currentSessionId) : null;
@@ -407,7 +388,7 @@ function showWaitingIndicator() {
   // The bubble may still carry the hidden flag from an earlier empty state.
   msg.classList.remove('is-filtered-out');
   if (msg.querySelector('.waiting-indicator')) return;
-  const indicator = window.IexaChatActivity.createWaiting();
+  const indicator = window.IexaChatActivity.createWaiting(phase);
   const footer = assistantFooterAnchor(msg);
   if (footer) msg.insertBefore(indicator, footer);
   else msg.appendChild(indicator);
@@ -437,16 +418,18 @@ function ensureToolStepsHost() {
 function setToolStepStatus(block, status, label) {
   const statusEl = block.querySelector('.tool-status');
   if (!statusEl) return;
+  const previous = block.dataset.status;
   statusEl.className = 'tool-status ' + status;
   if (label != null) statusEl.textContent = label;
   else if (status === 'running' || status === 'streaming') statusEl.textContent = IexaI18n.t('tool.status.running');
   else if (status === 'done') {
-    // DeepSeek Harness keeps a settled row to one line: the duration is the
-    // only trailing evidence worth the space, and "done" is already implied
-    // by the absence of a spinner. A restored row already carries its recorded
-    // duration, so a missing start stamp must not erase it.
+    // A history row already has a recorded duration. Its end time is never
+    // the time the reader reopened the session.
     const started = Number(block.dataset.startedAt || 0);
-    if (started) statusEl.textContent = formatTaskElapsed(Date.now() - started);
+    const end = Number(block.dataset.finishedAt || (previous ? Date.now() : 0));
+    if (previous || !statusEl.textContent) {
+      statusEl.textContent = started && end ? formatTaskElapsed(end - started) : IexaI18n.t('tool.status.done');
+    }
   }
   else if (status === 'error') statusEl.innerHTML = uiIcon('alert') + '<span>' + IexaI18n.t('tool.status.error') + '</span>';
   block.dataset.status = status;
@@ -454,6 +437,7 @@ function setToolStepStatus(block, status, label) {
   block.classList.toggle('is-done', status === 'done');
   block.classList.toggle('is-error', ['error', 'denied', 'timed-out'].includes(status));
   block.classList.toggle('is-cancelled', status === 'cancelled');
+  window.IexaToolCard?.syncPhase?.(block, status, previous);
   window.IexaLabelGlow?.syncRow(block);
 }
 
@@ -515,6 +499,8 @@ function handleToolStart(id, name) {
     // Already created via tool_input fallback — just ensure visible/active
     const info = currentToolBlocks[id];
     info.name = name || info.name;
+    info.block.dataset.toolName = info.name;
+    info.block.dataset.kind = toolKind(info.name);
     const iconEl = info.block.querySelector('.tool-icon');
     if (iconEl) iconEl.innerHTML = toolIcon(info.name);
     if (!info.block.querySelector('.tool-name').dataset.locked) {
@@ -561,6 +547,7 @@ function handleToolStart(id, name) {
   refreshToolGroupSummary(host);
   currentToolBlocks[id] = { block, name, argsText: '' };
   window.IexaChatActivity.updateTool(block, name);
+  window.IexaLabelGlow?.syncRow(block);
   scrollToBottom();
 }
 
@@ -606,7 +593,7 @@ function handleToolInput(name, args, id) {
   const nameEl = info.block.querySelector('.tool-name');
   if (nameEl) {
     const live = toolLiveTitle(name || info.name, args);
-    nameEl.textContent = live;
+    if (nameEl.firstChild?.nodeValue !== live) nameEl.textContent = live;
     nameEl.title = live;
     if (typeof args === 'string' && extractPartialStringValue('tool_title', args)) {
       nameEl.dataset.locked = '1';
@@ -657,6 +644,7 @@ function handleToolComplete(id, name, args) {
 
   window.IexaChatActivity.updateTool(info.block, name || info.name, args);
   if (!info.block.dataset.executionStatus) setToolStepStatus(info.block, 'queued', IexaI18n.t('tool.status.queued'));
+  else window.IexaToolCard?.syncPhase?.(info.block, info.block.dataset.status);
   updateTaskSummary(toolLiveTitle(name || info.name, args));
   scrollToBottom();
 }
@@ -664,13 +652,11 @@ function handleToolComplete(id, name, args) {
 function setPagedText(element, text, options) {
   text = String(text || '');
   options = options || {};
+  const previousLength = element._fullText?.length || 0;
+  const followLatest = options.followLatest && (!element._pager || element._pager.next.disabled);
   element._fullText = text;
   const pageSize = 16000;
-  if (text.length <= pageSize && !element._pager) {
-    element.textContent = text;
-    return;
-  }
-  if (!element._pager) {
+  if (text.length > pageSize && !element._pager) {
     const controls = document.createElement('div');
     controls.className = 'text-pager';
     const previous = document.createElement('button');
@@ -690,9 +676,19 @@ function setPagedText(element, text, options) {
     copy.onclick = () => writeClipboardText(element._fullText).catch((error) => addError(error.message));
   }
   const pages = Math.max(1, Math.ceil(text.length / pageSize));
-  if (options.followLatest) element._page = pages - 1;
-  element._page = Math.max(0, Math.min(element._page, pages - 1));
-  element.textContent = text.slice(element._page * pageSize, (element._page + 1) * pageSize);
+  const previousPage = element._page || 0;
+  const page = followLatest ? pages - 1 : Math.max(0, Math.min(previousPage, pages - 1));
+  const start = page * pageSize, end = start + pageSize;
+  // Live deltas are append-only. A pager click or history restore still paints
+  // a complete static page, and the copy action always sees the full source.
+  if (options.append) {
+    if (page !== previousPage) element.replaceChildren();
+    options.append(element, text.slice(Math.max(start, previousLength), end));
+  } else {
+    element.textContent = text.slice(start, end);
+  }
+  if (!element._pager) return;
+  element._page = page;
   element._pager.label.textContent = `${element._page + 1} / ${pages}`;
   element._pager.previous.disabled = element._page === 0;
   element._pager.next.disabled = element._page === pages - 1;
@@ -703,8 +699,8 @@ function handleToolResult(id, output, success, todos, fileChange, imageData, ima
   const info = currentToolBlocks[id];
   if (!info) return;
 
-  window.IexaToolLifecycleView.applyResult(info.block, { success, executionStatus, metadata }, setToolStepStatus);
   info.block.dataset.finishedAt = String(Date.now());
+  window.IexaToolLifecycleView.applyResult(info.block, { success, executionStatus, metadata }, setToolStepStatus);
   window.IexaChatActivity.updateTool(info.block, info.name, undefined, { success, output, fileChange, pluginUI });
   refreshToolGroupSummary(info.block.closest('.tool-steps'));
 
@@ -727,9 +723,15 @@ function handleToolResult(id, output, success, todos, fileChange, imageData, ima
     setPagedText(resultPre, output || '');
     const startedAt = Number(info.block.dataset.startedAt || 0);
     const elapsed = Number.isFinite(durationMs) ? durationMs : startedAt ? Date.now() - startedAt : null;
-    const duration = elapsed !== null ? (elapsed / 1000).toFixed(elapsed > 10_000 ? 1 : 2) + 's' : '';
     const status = info.block.querySelector('.tool-status');
-    if (status && duration) status.insertAdjacentHTML('beforeend', `<span class="tool-duration">${duration}</span>`);
+    if (status && elapsed !== null) {
+      // The server's duration supersedes the provisional local timer.
+      if (info.block.dataset.status === 'done') status.textContent = '';
+      const duration = document.createElement('span');
+      duration.className = 'tool-duration';
+      duration.textContent = formatTaskElapsed(elapsed);
+      status.append(duration);
+    }
     if (imageData && imageMimeType) {
       // A picture the model read or generated is a deliverable, not tab
       // content: it belongs beside the tool row, outside the collapsible body,
@@ -749,7 +751,7 @@ function handleToolResult(id, output, success, todos, fileChange, imageData, ima
       if (diffPane) {
         renderFileChange(diffPane, fileChange);
         const tab = bodyEl.querySelector('[data-tool-tab="diff"]');
-        if (tab) { tab.hidden = false; window.IexaToolCard?.showTab(info.block, 'diff'); }
+        if (tab && !info.block.classList.contains('is-expanded')) window.IexaToolCard?.showTab(info.block, 'diff');
       } else {
         renderFileChange(outputPane, fileChange);
       }
@@ -764,7 +766,7 @@ function handleToolResult(id, output, success, todos, fileChange, imageData, ima
     const status = item && item.block && item.block.dataset.status;
     return ['running', 'streaming', 'queued', 'awaiting-approval', 'cancelling'].includes(status);
   });
-  if (!hasActiveTool) showWaitingIndicator();
+  if (!hasActiveTool) showWaitingIndicator('analyzing');
 
   scrollToBottom();
 }

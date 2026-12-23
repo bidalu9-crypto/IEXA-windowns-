@@ -49,14 +49,13 @@ function positionCheckpointPopover() {
   if (!popover || !button || popover.hidden) return;
   const width = Math.min(360, window.innerWidth - CHECKPOINT_POPOVER_MARGIN * 2);
   popover.style.width = `${Math.round(width)}px`;
-  // Shares the composer panel placement: centred on the conversation column and
-  // flush with the chat box's top border.
+  // Use the shared placement even after moving the panel to document.body.
   if (globalThis.IexaComposerMenu) {
     // Measure the panel at its natural height first, then show two thirds of
     // it. A fixed pixel cap guessed at the design height, which clipped the
     // list far more than two thirds once the header was subtracted.
     popover.style.maxHeight = 'none';
-    const natural = popover.getBoundingClientRect().height;
+    const natural = popover.offsetHeight;
     popover.style.maxHeight = '';
     const cap = Math.max(120, Math.round(Math.min(natural, window.innerHeight - 24) * 2 / 3));
     globalThis.IexaComposerMenu.open('checkpointPopover', 'checkpointBtn', cap);
@@ -67,7 +66,8 @@ function positionCheckpointPopover() {
     Math.round((window.innerWidth - width) / 2),
   );
   const height = popover.offsetHeight;
-  let top = button.getBoundingClientRect().top - height - CHECKPOINT_POPOVER_GAP;
+  const anchor = button.getBoundingClientRect();
+  let top = anchor.top - height - CHECKPOINT_POPOVER_GAP;
   if (top < CHECKPOINT_POPOVER_MARGIN) {
     // Not enough room above the toolbar: open downwards instead, still clamped.
     top = Math.min(anchor.bottom + CHECKPOINT_POPOVER_GAP, window.innerHeight - height - CHECKPOINT_POPOVER_MARGIN);

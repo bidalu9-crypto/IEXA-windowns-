@@ -110,11 +110,9 @@
    loses the cascade and the folded rail keeps its three thousand pixels of
    height - a blank gap between the summary line and the answer. */
 .workbench-shell .message.is-activity-settled .turn-activity-hidden { display: none; }
-/* The turn bar already aggregates count, failures and time; repeating those on
-   every rail underneath would say the same thing three times. The attribute
-   prefix is deliberate: it outranks the `html[data-collapse-tools=…]` rules
-   further down this file without an !important. */
-html[data-collapse-tools] .workbench-shell .message.is-activity-settled .tool-steps > .task-summary { display: none; }
+/* An expanded turn still needs the individual rail buttons. Hiding them
+   while their children are collapsed makes the tool details unreachable. */
+html[data-collapse-tools] .workbench-shell .message.is-activity-collapsed .tool-steps > .task-summary { display: none; }
 @keyframes taskSpin { to { transform: rotate(360deg); } }
 html[data-collapse-tools="on"] .tool-steps.is-collapsed > .tool-block,
 html[data-collapse-tools="on"] .tool-steps.is-collapsed > .thinking-block,
@@ -1043,51 +1041,19 @@ html:not([data-collapse-tools="on"]) .tool-steps::before,
 
 html[data-motion="reduced"] .composer-hint-line { transition: none; }
 
-/* ---- Context pressure: a red mist as compaction approaches ----------------
-   `box-shadow` keeps the haze outside the border box without a stacking
-   context, so it never tints the draft text. The `:focus-within` twins are not
-   decoration: workbench.css repaints the focused border at a higher
-   specificity, and the composer is focused almost all the time. */
-.workbench-shell .chat-input-area.is-context-warn,
-.workbench-shell .chat-input-area.is-context-warn:focus-within,
-.workbench-shell .chat-input-area.is-context-critical,
-.workbench-shell .chat-input-area.is-context-critical:focus-within {
-  background-image: radial-gradient(130% 170% at 50% 118%, color-mix(in srgb, var(--error) 14%, transparent), transparent 62%);
-  animation: composer-context-mist 3.6s ease-in-out infinite;
-}
+[data-theme="dark"] .workbench-shell .chat-input-area { background: #151518; background-image: none; }
+[data-theme="dark"] .workbench-shell .chat-input-area:focus-within { background: #151518; background-image: none; box-shadow: none; }
+[data-theme="dark"] .workbench-shell .chat-input-wrapper:focus-within { border-color: transparent; box-shadow: none; background: transparent; }
+[data-theme="dark"] .workbench-shell .chat-input-area:focus-within::before,
+[data-theme="dark"] .workbench-shell .chat-input-area:focus-within::after { content: none; display: none; }
 
-.workbench-shell .chat-input-area.is-context-warn,
-.workbench-shell .chat-input-area.is-context-warn:focus-within {
-  border-color: color-mix(in srgb, var(--error) 46%, var(--border-strong));
-}
 
-.workbench-shell .chat-input-area.is-context-critical,
-.workbench-shell .chat-input-area.is-context-critical:focus-within {
-  border-color: color-mix(in srgb, var(--error) 72%, var(--border-strong));
-  background-image: radial-gradient(130% 170% at 50% 118%, color-mix(in srgb, var(--error) 26%, transparent), transparent 66%);
-  animation-duration: 2.4s;
+.workbench-shell .chat-input-area.is-context-warn {
+  border-color: color-mix(in srgb, var(--error) 50%, var(--border));
 }
-
-@keyframes composer-context-mist {
-  0%, 100% {
-    box-shadow: 0 3px 12px #00000005,
-      0 0 24px -9px color-mix(in srgb, var(--error) 62%, transparent),
-      inset 0 0 28px -16px color-mix(in srgb, var(--error) 58%, transparent);
-  }
-  50% {
-    box-shadow: 0 3px 12px #00000005,
-      0 0 36px -3px color-mix(in srgb, var(--error) 86%, transparent),
-      inset 0 0 40px -9px color-mix(in srgb, var(--error) 78%, transparent);
-  }
+.workbench-shell .chat-input-area.is-context-critical {
+  border-color: var(--error);
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .workbench-shell .chat-input-area.is-context-warn,
-  .workbench-shell .chat-input-area.is-context-critical { animation: none; }
-}
-
-html[data-motion="reduced"] .workbench-shell .chat-input-area.is-context-warn,
-html[data-motion="reduced"] .workbench-shell .chat-input-area.is-context-critical { animation: none; }
 
 .input-actions {
   display: flex;
@@ -1210,7 +1176,8 @@ html[data-motion="reduced"] .workbench-shell .chat-input-area.is-context-critica
   display: flex;
   align-items: center;
   gap: 11px;
-  width: calc(100% - 48px);
+  width: calc(100% - var(--composer-inset, 48px));
+  max-width: var(--composer-max, 780px);
   margin: 0 auto 8px;
   padding: 9px 10px 9px 9px;
   border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--border));
@@ -1282,8 +1249,6 @@ html[data-motion="reduced"] .workbench-shell .chat-input-area.is-context-critica
   to { opacity: 1; transform: none; }
 }
 
-@media (max-width: 900px) { .paused-banner { width: calc(100% - 28px); } }
-@media (max-width: 760px) { .paused-banner { width: calc(100% - 20px); } }
 @media (max-width: 560px) {
   .paused-banner { flex-wrap: wrap; row-gap: 10px; padding: 10px; }
   .paused-banner-text { flex-basis: calc(100% - 39px); }

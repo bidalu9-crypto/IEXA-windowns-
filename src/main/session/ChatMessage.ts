@@ -49,5 +49,10 @@ export interface ChatMessage {
   unprompted?: boolean;
   /** Set while a turn never reached a terminal event; `interrupted` can be continued. */
   status?: 'running' | 'paused' | 'interrupted';
+  /**
+   * 隐藏消息（2026-12-21）：随新会话注入的「种子对话」标记。
+   * 模型照常读到（进 seedHistoryFromChat），客户端不显示（clientMessages 过滤）。
+   */
+  hidden?: boolean;
   timestamp: number;
 }

@@ -501,8 +501,7 @@ body[data-chat-mode="natural"] #permissionModeWrap { display: none; }
 .model-selector-wrap,
 .proactive-mode-wrap { position: static; }
 
-/* 菜单跟模型选择器一样，居中在输入框上方。定位由 IexaComposerMenu 统一接管
-   （position: fixed + 计算坐标）；下面这行是没走到管理器时的兜底。
+/* 菜单和模型选择器共用 IexaComposerMenu 定位。
 
    选择器必须写成两段：这个元素同时带着 .model-selector-menu，而那条规则在本
    文件里排在后面。单个 .proactive-mode-menu 权重相同、位置更靠前，padding 会
@@ -610,8 +609,7 @@ body[data-chat-mode="natural"] #permissionModeWrap { display: none; }
 .model-selector-menu {
   position: absolute;
   bottom: calc(100% + 6px);
-  /* 相对 .chat-input-area 水平居中：菜单比按钮宽得多，跟着按钮走会整块偏向
-     一边，靠左时还会溢出屏幕。 */
+  /* 未启用菜单管理器时，回退到输入框上方居中。 */
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -803,7 +801,7 @@ body[data-chat-mode="natural"] #permissionModeWrap { display: none; }
   width: 22px;
   height: 22px;
   overflow: visible;
-  transform: rotate(-90deg);
+  rotate: -90deg;
 }
 
 .context-progress-track,
@@ -850,11 +848,11 @@ body[data-chat-mode="natural"] #permissionModeWrap { display: none; }
 
 .context-progress-tooltip {
   position: absolute;
-  right: 0;
+  right: calc(100% + 24px);
   bottom: calc(100% + 8px);
   z-index: 80;
   width: max-content;
-  max-width: min(320px, calc(100vw - 40px));
+  max-width: min(320px, calc(100vw - 80px));
   padding: 7px 9px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -869,6 +867,14 @@ body[data-chat-mode="natural"] #permissionModeWrap { display: none; }
   pointer-events: none;
   transform: translateY(3px);
   transition: opacity .15s ease, transform .15s ease, visibility .15s ease;
+}
+
+/* Keep the tooltip above the action row even when the balance chip is hidden. */
+@media (width > 760px) {
+  body:not([data-mobile-client="paired"]) .context-progress-tooltip {
+    bottom: calc(100% + max(76px, 76px * var(--ui-icon-scale, 1)));
+    right: 0;
+  }
 }
 
 .context-progress:hover .context-progress-tooltip,
@@ -1487,44 +1493,9 @@ body[data-chat-mode="natural"] #permissionModeWrap { display: none; }
   border: 2px solid var(--border);
   border-radius: var(--radius);
   padding: 16px;
-  cursor: pointer;
-  transition: all 0.2s;
   display: flex;
   align-items: center;
   gap: 14px;
-}
-
-.profile-card:hover {
-  border-color: var(--accent);
-}
-
-.profile-card.active {
-  border-color: var(--accent);
-  background: var(--accent-light);
-}
-
-.profile-card-radio {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 2px solid var(--border);
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.profile-card.active .profile-card-radio {
-  border-color: var(--accent);
-  background: var(--accent);
-}
-
-.profile-card.active .profile-card-radio::after {
-  content: '';
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: white;
 }
 
 .profile-card-info {
@@ -1541,15 +1512,6 @@ body[data-chat-mode="natural"] #permissionModeWrap { display: none; }
 .profile-card-detail {
   font-size: calc(0.75rem * var(--ui-font-scale, 1));
   color: var(--text-muted);
-}
-
-.profile-card-badge {
-  font-size: calc(0.65rem * var(--ui-font-scale, 1));
-  background: var(--accent);
-  color: var(--on-accent);
-  padding: 2px 8px;
-  border-radius: 10px;
-  white-space: nowrap;
 }
 
 .profile-card-actions {

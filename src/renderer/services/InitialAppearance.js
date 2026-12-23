@@ -1,7 +1,11 @@
 // Apply saved appearance before first paint without an inline script.
 (function () {
   try {
-    if (window.iexaDesktop?.initialWindowState?.custom) document.documentElement.dataset.windowChrome = 'custom';
+    var windowState = window.iexaDesktop?.initialWindowState;
+    if (windowState?.custom) {
+      document.documentElement.dataset.windowChrome = 'custom';
+      if (windowState.backgroundMaterial === 'acrylic') document.documentElement.dataset.windowMaterial = 'acrylic';
+    }
     var saved = window.iexaDesktop && window.iexaDesktop.initialAppearance;
     var noticeEnabled = saved?.noticeEnabled;
     var noticeTheme = saved?.noticeTheme;
@@ -11,12 +15,32 @@
     } catch (_) { /* Storage is optional; preload and defaults still apply. */ }
     document.documentElement.dataset.noticeEnabled = String(noticeEnabled !== false);
     document.documentElement.dataset.noticeTheme = ['light', 'dark'].includes(noticeTheme) ? noticeTheme : 'auto';
-    window.IexaUiScale?.apply({fontScale:saved?.fontScale ?? localStorage.getItem('iexa-font-scale') ?? 100,iconScale:saved?.iconScale ?? localStorage.getItem('iexa-icon-scale') ?? 100},false);
-    var theme = saved && saved.theme || localStorage.getItem('iexa-theme') || 'light';
-    var accent = saved && saved.accent || localStorage.getItem('iexa-accent') || 'rose';
-    var motion = saved && saved.motion || localStorage.getItem('iexa-motion') || 'system';
+    var scale = saved;
+    if (!scale) {
+      try {
+        scale = { fontScale: localStorage.getItem('iexa-font-scale'), iconScale: localStorage.getItem('iexa-icon-scale'),
+          scaleVersion: localStorage.getItem('iexa-scale-version') };
+      } catch (_) { /* Apply the same defaults when storage is unavailable. */ }
+    }
+    window.IexaUiScale?.restore(scale, false);
+    var theme = 'light';
+    var accentFromStorage = 'rose';
+    var motion = 'system';
+    try {
+      theme = (saved && saved.theme) || localStorage.getItem('iexa-theme') || 'light';
+      accentFromStorage = localStorage.getItem('iexa-accent') || 'rose';
+      motion = (saved && saved.motion) || localStorage.getItem('iexa-motion') || 'system';
+    } catch (_) {
+      theme = (saved && saved.theme) || 'light';
+      accentFromStorage = (saved && saved.accent) || 'rose';
+      motion = (saved && saved.motion) || 'system';
+    }
+    var accent = /^#[0-9a-f]{6}$/i.test(accentFromStorage) ? accentFromStorage.toLowerCase() : accentFromStorage;
+    if (saved && saved.accent) {
+      var savedAccent = String(saved.accent).trim();
+      if (/^#[0-9a-f]{6}$/i.test(savedAccent) || /^[a-z][a-z0-9-]*$/i.test(savedAccent)) accent = savedAccent.toLowerCase();
+    }
     document.documentElement.setAttribute('data-motion', ['system', 'full', 'reduced'].includes(motion) ? motion : 'system');
-    if (accent === 'opencode') accent = 'amber';
     // "auto" is a choice, not a colour: resolve it against the OS before the
     // first frame, or the app paints the wrong palette and then flips. Both
     // attributes go down - data-theme-mode keeps the choice, data-theme is what
@@ -24,9 +48,17 @@
     if (['light', 'dark', 'auto'].indexOf(theme) < 0) theme = 'dark';
     var systemDark = false;
     try { systemDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); } catch (_) {}
+    var dark = theme === 'auto' ? systemDark : theme === 'dark';
     document.documentElement.setAttribute('data-theme-mode', theme);
-    document.documentElement.setAttribute('data-theme', theme === 'auto' ? (systemDark ? 'dark' : 'light') : theme);
-    document.documentElement.setAttribute('data-accent', accent);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    var legacyAccent = { amber: '#ff9845', violet: '#ab83fa', mono: '#85858d', opencode: '#ff9845' };
+    if (Object.hasOwn(legacyAccent, accent)) accent = legacyAccent[accent];
+    document.documentElement.setAttribute('data-accent', /^#[0-9a-f]{6}$/i.test(accent) ? 'custom' : accent);
+    if (/^#[0-9a-f]{6}$/i.test(accent)) {
+      document.documentElement.style.setProperty('--accent', accent);
+      document.documentElement.style.setProperty('--accent-hover', 'color-mix(in srgb, ' + accent + ' 82%, ' + (dark ? '#ffffff' : '#000000') + ')');
+      document.documentElement.style.setProperty('--accent-light', 'color-mix(in srgb, ' + accent + (dark ? ' 18%' : ' 14%') + ', transparent)');
+    } else document.documentElement.style.removeProperty('--accent');
     document.documentElement.setAttribute('data-collapse-tools', (saved && saved.collapseConsecutiveTools === true) || localStorage.getItem('iexa-collapse-tools') === 'on' ? 'on' : 'off');
     // Liquid Glass layer. On by default; `styles/glass.css` turns itself into a
     // flat palette when the OS asks for reduced transparency, so an enabled
@@ -53,10 +85,6 @@
       var savedLocale = saved && saved.locale;
       if (savedLocale && !localStorage.getItem('iexa-locale')) localStorage.setItem('iexa-locale', savedLocale);
     } catch (_) {}
-    // A saved skin must paint before the first frame, or the app flashes the
-    // default palette on every launch.
-    var skin = null;
-    try { skin = JSON.parse(localStorage.getItem('iexa-skin') || 'null'); } catch (_) { skin = null; }
-    if (skin && window.IexaSkins) window.IexaSkins.load(skin);
+    /* The saved accent is a valid preset ID or a six-digit hex colour. */
   } catch (_) {}
 })();

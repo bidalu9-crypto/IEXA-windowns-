@@ -75,8 +75,7 @@ html[data-glass='on'] .shell {
 /* ---- 2. shared material --------------------------------------------------- */
 
 html[data-glass='on'] .sidebar,
-html[data-glass='on'] .chat-input-area,
-html[data-glass='on'] .composer-dock,
+html[data-glass='on'] .composer-dock > .dock-panel,
 html[data-glass='on'] .tool-block,
 html[data-glass='on'] .modal,
 html[data-glass='on'] .dialog,
@@ -112,62 +111,8 @@ html[data-glass='on'] .sidebar {
     var(--lg-shadow-soft);
 }
 
-/* The pane's inner light: a thin gradient that brightens the top-left corner,
-   the way a thick sheet catches a window. */
-html[data-glass='on'] .sidebar::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  corner-shape: squircle;
-  pointer-events: none;
-  background: radial-gradient(
-    120% 60% at 8% -6%,
-    color-mix(in srgb, var(--lg-specular) 60%, transparent),
-    transparent 62%
-  );
-  mix-blend-mode: screen;
-  opacity: 0.55;
-}
-
 html[data-glass='on'] .sidebar-footer {
   background: transparent;
-}
-
-/* ---- 4. composer ---------------------------------------------------------- */
-
-/* One pane, not two. The outer area is the glass; the input row is a recess
-   cut into it. Giving both a border and a shadow reads as a frame inside a
-   frame, which is exactly what a sheet of glass should not look like.
-
-   All four corners stay rounded: the composer floats over the transcript, so a
-   square bottom edge reads as a docked bar that got clipped, not as a panel. */
-html[data-glass='on'] .chat-input-area {
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--lg-edge-light) 20%, transparent), transparent 30%),
-    var(--lg-tint-strong);
-  border-radius: var(--lg-radius);
-  border: 0;
-  box-shadow:
-    inset 0 1px 0 var(--lg-edge-light),
-    var(--lg-shadow-soft);
-  position: relative;
-}
-
-/* The workbench shell already makes this row a transparent layout container
-   (padding 0, no border, no fill). Painting a surface here produced the "box
-   inside a box" from the screenshots, and because the row has no padding the
-   send button ended up flush against that painted edge. Glass therefore leaves
-   the row alone — the composer pane above is the only glass surface. */
-
-html[data-glass='on'] .chat-input-wrapper,
-html[data-glass='on'] .chat-input-wrapper:focus-within {
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 
 /* ---- 5. tool rows --------------------------------------------------------- */
@@ -207,7 +152,7 @@ html[data-glass='on'] .tool-block::before {
 
 /* ---- 6. dock -------------------------------------------------------------- */
 
-html[data-glass='on'] .composer-dock {
+html[data-glass='on'] .composer-dock > .dock-panel {
   background: var(--lg-tint-soft);
   border-radius: var(--lg-radius-sm);
   box-shadow:
@@ -215,11 +160,155 @@ html[data-glass='on'] .composer-dock {
     var(--lg-shadow-soft);
 }
 
+/* HTTP/browser mode uses the same task-card glass surface. Electron gets its
+   native-window tint in the scoped block below. */
+html[data-glass='on'] .workbench-shell .chat-input-area {
+  background: var(--lg-tint-soft);
+  border: 1px solid color-mix(in srgb, var(--lg-edge-light) 26%, transparent);
+  border-radius: var(--lg-radius-sm);
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+  box-shadow: inset 0 1px 0 var(--lg-edge-light), var(--lg-shadow-soft);
+}
+html[data-glass='on'] .workbench-shell .chat-input-area:focus-within {
+  background: var(--lg-tint-soft);
+  border-color: color-mix(in srgb, var(--lg-edge-light) 26%, transparent);
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+  box-shadow: inset 0 1px 0 var(--lg-edge-light), var(--lg-shadow-soft);
+}
+html[data-glass='on'] .workbench-shell .chat-input-wrapper,
+html[data-glass='on'] .workbench-shell .chat-input-wrapper:focus-within {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Electron only. DWM supplies the desktop blur; the browser and the floating
+   windows retain their original surfaces. Keep reduced-transparency mode solid. */
+@media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+  html[data-window-chrome='custom'][data-glass='on'] {
+    & body.workbench-shell {
+      --chrome-tint: rgb(243 243 247 / 90%);
+      --chrome-divider: rgb(0 0 0 / 9%);
+    }
+    &[data-theme='dark'] body.workbench-shell {
+      --chrome-tint: rgb(18 18 22 / 90%);
+      --chrome-divider: rgb(255 255 255 / 9%);
+    }
+
+    /* Before Windows 11 22H2 the existing soft colour field supplies the
+       backdrop, at low intensity, over the opaque window background. */
+    & body.workbench-shell::before { opacity: .24; }
+    &[data-window-material='acrylic'] {
+      background: transparent;
+      & body.workbench-shell { background: transparent; }
+      & body.workbench-shell::before { content: none; }
+    }
+    & .workbench-shell > .app,
+    & .workbench-shell .main { background: transparent; }
+
+    & .workbench-shell :is(.sidebar, .workbench-header, .chat-view-tabs) {
+      background: var(--chrome-tint);
+      /* Chromium only sees page pixels, not the desktop behind the HWND.
+         Do not allocate three more blur surfaces as the window changes size. */
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    &:not([data-window-material='acrylic']) .workbench-shell :is(.sidebar, .workbench-header, .chat-view-tabs) {
+      backdrop-filter: blur(26px) saturate(145%);
+    }
+    & .workbench-shell .sidebar {
+      border-color: transparent;
+      box-shadow: inset -1px 0 var(--chrome-divider);
+    }
+    & .workbench-shell :is(.workbench-header, .chat-view-tabs) {
+      border-bottom-color: var(--chrome-divider);
+    }
+
+    & .workbench-shell .chat-input-area {
+      --composer-surface: color-mix(in srgb, var(--bg-tertiary) 78%, transparent);
+      --composer-edge: color-mix(in srgb, var(--border-strong) 66%, transparent);
+      background: var(--composer-surface);
+      border-color: var(--composer-edge);
+      backdrop-filter: blur(22px) saturate(138%);
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / 5%), 0 8px 26px rgb(0 0 0 / 8%);
+    }
+    &[data-theme='light'] .workbench-shell .chat-input-area {
+      --composer-surface: color-mix(in srgb, #ffffff 72%, transparent);
+      --composer-edge: color-mix(in srgb, var(--border-strong) 72%, transparent);
+    }
+    & .workbench-shell .chat-input-area:focus-within {
+      border-color: var(--composer-edge);
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / 5%), 0 8px 26px rgb(0 0 0 / 8%);
+    }
+    & .workbench-shell .chat-input-wrapper,
+    & .workbench-shell .chat-input-wrapper:focus-within {
+      background: transparent;
+      box-shadow: none;
+    }
+
+    & .workbench-shell .chat-input-area {
+      --composer-surface: color-mix(in srgb, var(--bg-tertiary) 78%, transparent);
+      --composer-edge: color-mix(in srgb, var(--border-strong) 66%, transparent);
+      background: var(--composer-surface);
+      border-color: var(--composer-edge);
+      backdrop-filter: blur(22px) saturate(138%);
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / 5%), 0 8px 26px rgb(0 0 0 / 8%);
+    }
+    &[data-theme='light'] .workbench-shell .chat-input-area {
+      --composer-surface: color-mix(in srgb, #ffffff 72%, transparent);
+      --composer-edge: color-mix(in srgb, var(--border-strong) 72%, transparent);
+    }
+    & .workbench-shell .chat-input-area:focus-within {
+      border-color: var(--composer-edge);
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / 5%), 0 8px 26px rgb(0 0 0 / 8%);
+    }
+    & .workbench-shell .chat-input-wrapper,
+    & .workbench-shell .chat-input-wrapper:focus-within {
+      background: transparent;
+      box-shadow: none;
+    }
+
+    /* Keep full-height conversation art below the visible title and goal rows. */
+    & .workbench-shell .main {
+      position: relative;
+      isolation: isolate;
+    }
+    & .main > .workbench-header,
+    & #view-chat.active .chat-view-tabs { anchor-name: --workspace-header; }
+    & .main::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      top: anchor(--workspace-header bottom, 0px);
+      background: var(--bg-primary);
+      z-index: -1;
+      pointer-events: none;
+    }
+    & .workbench-shell #view-chat .chat-container { background: transparent; }
+  }
+}
+
 /* ---- 7. focus + reduced motion -------------------------------------------- */
 
 html[data-glass='on'] :focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 78%, transparent);
   outline-offset: 2px;
+}
+
+/* The legacy composer rule above flattens focused dark-mode inputs to a solid
+   #151518. Reapply the glass surface afterwards so focus only changes caret,
+   selection and keyboard outline—not the translucent card behind the chat. */
+html[data-glass='on'][data-theme='dark'] .workbench-shell .chat-input-area,
+html[data-glass='on'][data-theme='dark'] .workbench-shell .chat-input-area:focus-within {
+  background: var(--lg-tint-soft);
+  background-image: none;
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+  box-shadow: inset 0 1px 0 var(--lg-edge-light), var(--lg-shadow-soft);
+}
+html[data-glass='on'][data-theme='dark'] .workbench-shell .chat-input-area:focus-within {
+  border-color: color-mix(in srgb, var(--lg-edge-light) 26%, transparent);
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -231,10 +320,8 @@ html[data-glass='on'] :focus-visible {
   }
   html[data-glass='on'] body::before { display: none; }
   html[data-glass='on'] .sidebar,
-  html[data-glass='on'] .chat-input-area,
-  html[data-glass='on'] .composer-dock,
-  html[data-glass='on'] .tool-block,
-  html[data-glass='on'] .chat-input-wrapper {
+  html[data-glass='on'] .composer-dock > .dock-panel,
+  html[data-glass='on'] .tool-block {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }

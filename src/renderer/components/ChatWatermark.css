@@ -55,3 +55,69 @@
     transition: none;
   }
 }
+
+/* Show the complete DeepSeek illustration prominently in the lower-right;
+   leave the title/goal rows clear and scale down only when the pane is short. */
+.chat-container.has-deepseek-background {
+  --chat-watermark-safe-top: 52px;
+}
+.chat-container.has-deepseek-background:has(> .goal-bar:not([hidden])) {
+  --chat-watermark-safe-top: 94px;
+}
+.chat-container.has-deepseek-background:has(> :where(.chat-view-stage) > :where(.chat-messages-area:not([hidden]))) {
+  isolation: isolate;
+
+  &::before {
+    content: '';
+    position: absolute;
+    right: clamp(8px, 1%, 14px);
+    bottom: 0;
+    /* Fit the layer to the image width so the fade starts at its left edge. */
+    height: calc(100% - var(--chat-watermark-safe-top));
+    aspect-ratio: 1086 / 1448;
+    max-width: min(78%, 760px);
+    z-index: -1;
+    pointer-events: none;
+    user-select: none;
+    background: url('../deepseek-background.png') right bottom / contain no-repeat;
+    mask-image: linear-gradient(to right, transparent, rgb(0 0 0 / 70%) 24%, #000 46%);
+    opacity: .24;
+  }
+}
+
+[data-theme="light"] .chat-container.has-deepseek-background::before { opacity: .32; }
+@media (max-width: 760px) {
+  .chat-container.has-deepseek-background { --chat-watermark-safe-top: 48px; }
+  .chat-container.has-deepseek-background:has(> .goal-bar:not([hidden])) { --chat-watermark-safe-top: 86px; }
+  .chat-container.has-deepseek-background::before {
+    max-width: min(88%, 520px);
+    opacity: .16;
+  }
+}
+
+/* Anchor the portrait to the whole conversation, including the composer.
+   The transcript scrolls independently. Contain keeps the full figure on narrow panes. */
+.chat-container.has-chatgpt-background:has(> :where(.chat-view-stage) > :where(.chat-messages-area:not([hidden]))) {
+  isolation: isolate;
+
+  &::before {
+    content: '';
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    height: 92%;
+    aspect-ratio: 1024 / 1535;
+    max-width: 100%;
+    z-index: -1;
+    pointer-events: none;
+    user-select: none;
+    background: url('../chatgpt-background.png') right bottom / contain no-repeat;
+    mask-image: linear-gradient(to right, transparent, #000 52%);
+    opacity: .24;
+  }
+}
+
+[data-theme="light"] .chat-container.has-chatgpt-background::before { opacity: .32; }
+@media (max-width: 760px) {
+  .chat-container.has-chatgpt-background::before { opacity: .16; }
+}

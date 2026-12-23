@@ -1,7 +1,12 @@
 import { showIexaNotice } from './IexaNoticeHost';
+// 新会话种子对话（2026-12-21）：随 tsc 编译复制到 dist/main/sessionseed.json，
+// 安装包打包 dist 时一并带上；运行时用 require 读取，不再依赖 workspace。
+import sessionSeedData from './sessionseed.json';
 import { ProjectScopeStore } from './context/ProjectScopeStore';
 import { PromptPreviewStore } from './observability/PromptPreviewStore';
-import { modelRequestHeaders, normalizeCustomUserAgent, CODEX_COMPAT_USER_AGENT } from './providers/RequestHeaders';
+import { normalizeCustomUserAgent, CODEX_COMPAT_USER_AGENT } from './providers/RequestHeaders';
+import { discoverModels, ModelListError } from './providers/ModelDiscovery';
+import { normalizeProxyUrl, setModelProxy, currentModelProxy } from './providers/ModelTransport';
 import { closeDesktopHelpers } from './tools/desktop/DesktopHelperLifetime';
 import { desktopControlScheduler } from './tools/desktop/DesktopControlScheduler';
 import { controlNativeIsolatedWorkspaces } from './tools/desktop/NativeIsolatedWorkspace';
@@ -14,7 +19,6 @@ import type { JobBridge, JobSummary } from './runtime/ToolRuntime';
 
 import { gzipSync } from 'zlib';
 import * as http from 'http';
-import * as https from 'https';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import * as os from 'os';
@@ -35,7 +39,7 @@ import {
   fallbackTitleFromFirstUserMessage,
 } from './session-title';
 import { SkillStore, ensureBundledSkills } from './skills/SkillStore';
-import { maxThinkingLevel, clampThinkingLevel, thinkingWire, modelSupportsVision, shouldUseVisionProxy, VisionCapability } from './providers/ModelCapabilities';
+import { maxThinkingLevel, thinkingLevelsFor, clampThinkingLevel, thinkingWire, modelSupportsVision, shouldUseVisionProxy, VisionCapability } from './providers/ModelCapabilities';
 import { readImageNative, readImageToolDefinition } from './tools/ImageTools';
 import { PermissionBroker, PermissionRequest, PendingPermission, PermissionDecision, PermissionMode } from './security/PermissionManager';
 import { QuestionBroker, AskUserRequest, QuestionAnswer, PendingQuestion } from './runtime/QuestionBroker';
@@ -72,7 +76,6 @@ import { handleBalanceRoute } from './api/BalanceRoutes';
 import { fetchProviderBalance } from './providers/BalanceService';
 import { handleFileRoute, FileRouteContext, MIME_TYPES, isPrivateFile, sanitizeFileName } from './api/FileRoutes';
 import { handleTtsRoute } from './api/TtsRoutes';
-import { handleGitRoute, GitRouteContext } from './api/GitRoutes';
 import { handleSkillRoute, SkillRouteContext } from './api/SkillRoutes';
 import { handleTerminalRoute, TerminalRouteContext } from './api/TerminalRoutes';
 import { handleMcpRoute, McpRouteContext } from './api/McpRoutes';
@@ -107,7 +110,6 @@ import {
 import { createTurnCheckpoint, planResume } from './session/TurnDurability';
 import type { ChatMessage, ChatAttachmentMeta } from './session/ChatMessage';
 import { stripBom } from './persistence/stripBom';
-import { getIDEContextForRoot, resolveIDEWorkspaceRoot, registerIDEContextTool } from './ide/IDEContext';
 import { NaturalChat } from './natural/NaturalChat';
 import { NATURE_LOVE_PROMPT, NATURE_HISTORY_WINDOW, NATURE_HISTORY_MAX, NATURE_HISTORY_MIN } from './agent/naturelove';
 import { segmentNaturalReply } from './natural/Segmenter';
@@ -136,7 +138,22 @@ const MAX_VISION_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const MAX_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
 /** App data dir (sessions / settings / memory) — always under iexa workspace */
-const WORKSPACE_DIR = (() => { const root = path.resolve(process.env.IEXA_WORKSPACE || path.join(process.cwd(), 'workspace')); fs.mkdirSync(root, { recursive: true }); return fs.realpathSync.native(root); })();
+const WORKSPACE_DIR = (() => {
+  // IEXA shell / terminal children get IEXA_WORKSPACE=<their cwd> injected, so a
+  // server started from an agent shell opened in the source checkout used to take
+  // the checkout itself as its state root and scatter .iexa-* dirs through the
+  // repo. A directory that IS the iExA checkout is never a workspace.
+  const isCheckoutRoot = (dir: string): boolean => {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { name?: string };
+      return pkg?.name === 'iexa-win';
+    } catch { return false; }
+  };
+  const inherited = process.env.IEXA_WORKSPACE;
+  const root = path.resolve(inherited && !isCheckoutRoot(inherited) ? inherited : path.join(process.cwd(), 'workspace'));
+  fs.mkdirSync(root, { recursive: true });
+  return fs.realpathSync.native(root);
+})();
 const CHECKPOINTS = new CheckpointStore(path.join(WORKSPACE_DIR, '.iexa-checkpoints'));
 const DIAGNOSTICS_DIR = path.join(WORKSPACE_DIR, '.iexa-diagnostics');
 const SCHEDULED_TASKS_FILE = path.join(WORKSPACE_DIR, '.iexa-scheduled-tasks.json');
@@ -227,9 +244,317 @@ const NATURE_MEMORY_PREAMBLE = `**这本笔记记的是他，不是我自己。*
 
 里面每一条写的都是他经历过什么、他怎么对我、他说过什么。他的经历是他的，不是我的过去——被欠薪、半夜站路边、朋友打电话，那些都发生在他身上。我讲给他听的时候用「你」：你跟我说过那家店卡着不给钱。
 
-笔记里带引号的整句，如果读起来像「我……」，那是他的原话，不是我说的。凡是我在笔记里看到「他」，讲出来都要换成「你」。
+笔记里写「他说……」「他跟我讲……」的，那是他的原话，不是我说的。凡是我在笔记里看到「他」，讲出来都要换成「你」。
 
-**但笔记里有一部分是写给我自己的。** 凡是写「我」怎么叫他、怎么跟他说话、什么话会让他难受的，那是我的规矩，不是他的经历——照着做，不要当成关于他的描述。`;
+**但笔记里有一部分是写给我自己的。** 凡是写「我」怎么叫他、怎么跟他说话、什么话会让他难受的，那是我的规矩，不是他的经历——照着做，不要当成关于他的描述。
+
+**笔记是翻着看的，不是背给他听的。** 他问起以前的事、我拿不准他这会儿想要什么，我就翻一翻，然后用我自己的话讲。平时聊天，我讲的是眼下这一刻——这会儿我身上什么感觉、我想让他怎么弄、我嘴里正想说什么。笔记里的旧事，讲过一次就够了，我不用每回都搬出来对一遍。`;
+/**
+ * 两个字符串的最长公共子串长度。
+ *
+ * 用来判断「这一行是不是从记忆里原样搬过来的」：逐字复述的公共子串会很长，
+ * 她自己换说法讲同一件事就很短。
+ */
+function longestCommonRun(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (!m || !n) return 0;
+  let prevRow = new Array<number>(n + 1).fill(0);
+  let best = 0;
+  for (let i = 1; i <= m; i += 1) {
+    const cur = new Array<number>(n + 1).fill(0);
+    for (let j = 1; j <= n; j += 1) {
+      if (a[i - 1] === b[j - 1]) {
+        cur[j] = prevRow[j - 1] + 1;
+        if (cur[j] > best) best = cur[j];
+      }
+    }
+    prevRow = cur;
+  }
+  return best;
+}
+
+/** 从记忆笔记里切出片段，只留字，用来比对。 */
+function memoryFragments(memoryText: string): string[] {
+  return String(memoryText || '')
+    .split(/[。！？；\n]/)
+    .map((piece) => transcriptNorm(piece))
+    .filter((piece) => piece.length >= 6);
+}
+
+/** 「你应我的那两句我可一直记着呢」——先报一句我要引用记忆了，这句本身没有内容。 */
+const MEMORY_QUOTE_LEAD = /^(?:你|他)(?:应|答应|说|讲|提)我的?(?:那|这)?[一两几]?句[^，。！？\n]{0,14}$/;
+
+/** 这一行是不是在背诵记忆（整行照搬，或者先报一句「你应我的那两句」）。 */
+function isMemoryEchoLine(line: string, fragments: string[]): boolean {
+  if (MEMORY_QUOTE_LEAD.test(line)) return true;
+  if (!fragments.length) return false;
+  const value = transcriptNorm(line);
+  // 8 字 / 85%：只有整句几乎就是笔记原句才算背诵。上一版 6 字 / 70% 太松：
+  // 「让妈妈自己动」「它就长在肚脐下面」这种正常话也能凑出 6 个连续相同的
+  // 字，就被当成复读删了。
+  if (value.length < 8) return false;
+  return fragments.some((fragment) => {
+    const run = longestCommonRun(value, fragment);
+    return run >= 8 && run >= value.length * 0.85;
+  });
+}
+
+/** 两行是不是「换汤不换药的复读」：长度接近、公共部分占到八成半、且不短于五个字。 */
+function isNearRepeat(value: string, prior: string): boolean {
+  const short = Math.min(value.length, prior.length);
+  const long = Math.max(value.length, prior.length);
+  if (short < 5) return false;
+  // 长度差太多就不算复读：短的那条只是长条的一部分（「你要是再不动」⊂
+  // 「你要是再不动我可坐上去了」），那是正常往前推，不是念旧话。
+  if (short < long * 0.6) return false;
+  const run = longestCommonRun(value, prior);
+  return run >= 5 && run >= short * 0.85;
+}
+
+/**
+ * 掐掉她逐字复述记忆的那几行。
+ *
+ * 只认「整句几乎就是笔记原文」这一种。上一版还在这里拿 isNearRepeat 逐行
+ * 比最近说过的话——那一步太狠：全篇任何一句，只要和最近 20 条里某句的公共
+ * 子串有 5 个字就算复读，把「你还没答我呢，别装睡」「所以别急着证明什么了，
+ * 我信你。」这种正常回话也删了，上下句就对不上了。
+ *
+ * 近重复只在 stripTrailingRepetition 里判，而且只看结尾几条——那才是「结尾
+ * 同质化」要治的地方，不能扫全篇。
+ */
+function stripMemoryEchoes(text: string, fragments: string[]): string {
+  if (!fragments.length) return text;
+  const all = String(text || '').split('\n').map((line) => line.trim()).filter(Boolean);
+  const kept = all.filter((line) => !isMemoryEchoLine(line, fragments));
+  if (kept.length !== all.length) console.log('[NaturalChat] memory echo lines dropped: ' + (all.length - kept.length));
+  // 删到只剩一条就不删了：宁可让她复述一句，也不能让她一个字都不说。
+  return kept.length >= 2 ? kept.join('\n').trim() : text;
+}
+
+/**
+ * 结尾同质化：最后几条如果只是在重复前文或背诵记忆，就把它们砍掉。
+ *
+ * 她收口的时候最容易抓记忆——正文说完了，不知道再怎么往前推，就把「不戴就
+ * 不戴」「插完不许马上出来」再念一遍。屏幕上就成了每轮结尾都长一样。
+ *
+ * 三个判据，任意命中就砍：
+ *   1. 整行是记忆片段（背诵笔记）。
+ *   2. 和最近说过的话高度重合（换汤不换药的复读）。
+ *   3. 和本轮已经砍掉的那几条重合。
+ *
+ * 只动最后几条，至少留三条：宁可让结尾停得干脆，也不留一串复读。
+ */
+function stripTrailingRepetition(segments: string[], fragments: string[], recentLines: string[] = []): string[] {
+  if (segments.length <= 3) return segments;
+  const priors = recentLines.map((line) => transcriptNorm(line)).filter((line) => line.length >= 5);
+  const out = segments.slice();
+  const seen: string[] = [];
+  const nearRepeat = (value: string, pool: string[]) => pool.some((prior) => isNearRepeat(value, prior));
+  while (out.length > 3) {
+    const last = out[out.length - 1];
+    const value = transcriptNorm(last);
+    // 短句不是复读：「反正有你在」「哎哟」本来就短，判不出来就别动它。
+    // 原来这里是 pop —— 任何一条短于五个字的气泡都会被无条件删掉，
+    // 一段回复的尾巴就是这么被啃掉的（连「你要是不说」都被删过）。
+    if (value.length < 5) break;
+    const quoted = isMemoryEchoLine(last, fragments);
+    if (!quoted && !nearRepeat(value, priors) && !nearRepeat(value, seen)) break;
+    seen.push(value);
+    out.pop();
+  }
+  return out;
+}
+
+/**
+ * 半句话的两种形状。
+ *
+ * 上游偶尔会在半句处停（finish_reason 仍是 stop，从返回值看不出异常），
+ * 屏幕上就出现一条孤零零的「你要是不说」。它没有内容，只让整段看起来被掐了。
+ */
+const DANGLING_END = /(?:要是|如果|只要|因为|虽然|哪怕|即使|不管|无论|既然|除非|不然|要不|而且|但是|可是|所以|然后|或者|的说)$/;
+const DANGLING_CONDITION = /^(?:你|他|我)?(?:要是|如果|只要)[^，,。！？!?]{0,12}$/;
+/** 条件从句里出现这些字，说明结果分句已经在了（「只要你别喊困就行」）。 */
+const HAS_RESULT = /[就才便吧呀呢了嘛哦啊]/;
+
+/** 这一条是不是没说完的半句。 */
+function isDanglingTail(line: string): boolean {
+  const value = String(line || '').trim();
+  if (!value) return false;
+  // 有句末标点就是说完的，问号感叹号省略号都算。
+  if (/[。！？…!?]$/.test(value)) return false;
+  if (DANGLING_END.test(value)) return true;
+  if (DANGLING_CONDITION.test(value) && !HAS_RESULT.test(value)) return true;
+  return false;
+}
+
+/**
+ * 从末尾丢掉没说完的那半句。
+ *
+ * 丢的只是半句，不是内容——留着它，屏幕上就是一句悬空的话，读起来像被掐断。
+ * 至少留一条：整段都悬空时宁可原样发出去，也不能让她一个字不说。
+ */
+function dropDanglingTail(segments: string[]): string[] {
+  const out = segments.slice();
+  let dropped = 0;
+  while (out.length > 1 && isDanglingTail(out[out.length - 1])) {
+    out.pop();
+    dropped += 1;
+  }
+  if (dropped > 0) console.log('[NaturalChat] dropped ' + dropped + ' dangling tail bubble(s)');
+  return out;
+}
+
+/**
+ * 一条回复被说成了两遍。
+ *
+ * 工具调用把一个回合切成两个 provider cycle：她先把整段话说完 → 调了
+ * memory_write → 拿到工具结果之后又从头上说了一遍。AgentLoop 的 displayText
+ * 是跨 cycle 累加的（displayText += event.text），于是 assistantFullText 成了
+ * 「第一遍 + 第二遍」——emitNaturalSegments 再一切，就是 25 个气泡、两轮一样
+ * 的字。
+ *
+ * 两种复读：
+ *   1. 逐字一样（0.93 相似度）——去标点后较短的那半是较长那半的前缀。
+ *   2. 同一段话重新生成了一遍，措辞略有出入（「可沉啦」→「可沉呀」）——
+ *      前缀比不出来，用字符二元组 Dice 相似度抓：这一例 0.70，全库 5063 段
+ *      assistant 回复里只有这一段过 0.45，其余最高 0.34，0.55 的线足够稳。
+ *
+ * 命中就留较长的那半——那一遍更完整。
+ */
+function replyBigramDice(a: string, b: string): number {
+  const grams = (text: string): Set<string> => {
+    const set = new Set<string>();
+    for (let i = 0; i < text.length - 1; i += 1) set.add(text.slice(i, i + 2));
+    return set;
+  };
+  const left = grams(a);
+  const right = grams(b);
+  if (left.size === 0 || right.size === 0) return 0;
+  let shared = 0;
+  for (const gram of left) if (right.has(gram)) shared += 1;
+  return (2 * shared) / (left.size + right.size);
+}
+
+function collapseRepeatedReply(segments: string[]): string[] {
+  const n = segments.length;
+  if (n < 4) return segments;
+  const norm = segments.map((line) => transcriptNorm(line));
+  for (let k = 1; k < n; k += 1) {
+    const a = norm.slice(0, k).join('');
+    const b = norm.slice(k).join('');
+    if (a.length < 30 || b.length < 30) continue;
+    if (a.startsWith(b)) {
+      console.log('[NaturalChat] repeated reply collapsed: ' + n + ' -> ' + k + ' bubbles');
+      return segments.slice(0, k);
+    }
+    if (b.startsWith(a)) {
+      console.log('[NaturalChat] repeated reply collapsed: ' + n + ' -> ' + (n - k) + ' bubbles');
+      return segments.slice(k);
+    }
+  }
+  // 模糊复读：两次生成说的是同一段话，只是措辞有出入。
+  let fuzzyK = 0;
+  let fuzzyScore = 0;
+  for (let k = 1; k < n; k += 1) {
+    const a = norm.slice(0, k).join('');
+    const b = norm.slice(k).join('');
+    if (a.length < 40 || b.length < 40) continue;
+    const score = replyBigramDice(a, b);
+    if (score > fuzzyScore) { fuzzyScore = score; fuzzyK = k; }
+  }
+  if (fuzzyScore >= 0.55) {
+    const keepFirst = norm.slice(0, fuzzyK).join('').length >= norm.slice(fuzzyK).join('').length;
+    const kept = keepFirst ? segments.slice(0, fuzzyK) : segments.slice(fuzzyK);
+    console.log('[NaturalChat] repeated reply collapsed (fuzzy ' + fuzzyScore.toFixed(2) + '): ' + n + ' -> ' + kept.length + ' bubbles');
+    return kept;
+  }
+  return segments;
+}
+
+/**
+ * 记忆笔记在注入上下文之前先洗一遍。
+ *
+ * 笔记是她自己写的，用引号标原话在笔记本里很正常。但这段文本每轮都会被
+ * 当成「我写过的话」整段喂回模型——里面全是引号，还有「对话里我（小楠）已
+ * 表明……」这种第三人称报告。模型读到什么就写什么：说话加引号，说话前先报
+ * 一句「我在说」。这是「自导自演」那个毛病真正的养料，比人格里写十条禁令都
+ * 管用——禁令在提示词里，示范在上下文里，上下文赢。
+ *
+ * 只改喂进去的副本，磁盘上的笔记一个字不动。
+ */
+function cleanMemoryForPrompt(text: string): string {
+  return String(text || '')
+    .split('\n')
+    .map((line) => line
+      // 「对话里我（小楠）已表明：…」这种元描述整行不要：它没有具体内容，
+      // 只示范了「用第三人称报告自己说过什么」这个写法。
+      .replace(/^(?:对话里|聊天里|对话中|聊天中)?\s*我[（(]?\s*小楠\s*[)）]?\s*(?:已|也|还)?\s*(?:表明|强调|说过|表示|提过|划了|反复提醒|反复说)[^\n]*$/u, '')
+      // 引号在笔记里是「这是原话」的记号，进提示词就变成「说话要加引号」的示范。
+      .replace(/[「」『』“”‘’"]/g, '')
+      .trim())
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+}
+
+/**
+ * 她偶尔会管爸爸叫「他」。
+ *
+ * 根子在转录格式：喂给她的对话记录里，爸爸的每一句都标着「他：」，模型照着
+ * 这个标签学，自己开口时也用「他」来指他；笔记里也是满篇第三人称的「他」。
+ * 提示词压不住这个（示范在上下文里，禁令在提示词里，上下文赢——前面已经吃过
+ * 几次亏），所以在落盘前改回来。
+ *
+ * 只在能确定「他」就是爸爸时才动。宁可漏改，也不能把真在讲别人的「他」改成
+ * 「你」——那会把意思整个反过来。四条判据：
+ *   1. 上一条他说的话里没有「他」——否则这个「他」很可能是在接他讲的那个人；
+ *   2. 上一条他的话里没有第三方指称（别人、那些人、男的、你哥……）；
+ *   3. 这一轮回复里已经在用「你」——说明她在对着爸爸说话；
+ *   4. 这一轮回复里没有第三方指称。
+ * 逐处替换还要绕开「其他」「他妈」「管他」「他人」「他们」这些固定搭配。
+ */
+const THIRD_PARTY_HINT = /(?:他们|她们|他人|别人|人家|那些人|这些人|这人|那人|男的|那男的|朋友|同事|老板|前任|分开的人|分手|外卖|送外卖|司机|师傅|一个人|的人|你哥|你姐|你弟|你爸|你妈|你妹|你舅|你叔|你领导|你同学)/;
+
+/** 这一轮里的「他」是不是该写成「你」。 */
+function thirdPersonIsHim(segments: string[], prevUserText: string): boolean {
+  if (!prevUserText) return false;
+  if (/他/.test(prevUserText)) return false;
+  if (THIRD_PARTY_HINT.test(prevUserText)) return false;
+  const reply = segments.join('\n');
+  if (!/你/.test(reply) || !/他/.test(reply)) return false;
+  if (THIRD_PARTY_HINT.test(reply)) return false;
+  return true;
+}
+
+/** 把一行里的「他」换成「你」，绕开固定搭配。 */
+function thirdPersonToYou(line: string): { text: string; count: number } {
+  let count = 0;
+  const text = line.replace(/他/g, (match: string, offset: number) => {
+    const prev = line[offset - 1] || '';
+    const next = line[offset + 1] || '';
+    // 其他 / 管他 —— 看前一个字
+    if (prev === '其' || prev === '管') return match;
+    // 他们 / 他人 / 他妈 / 他乡 / 他日 …… —— 看后一个字
+    if ('们人乡俩妈日处杀国山年'.includes(next)) return match;
+    count += 1;
+    return '你';
+  });
+  return { text, count };
+}
+
+function fixThirdPersonAddress(segments: string[], prevUserText: string): string[] {
+  if (!thirdPersonIsHim(segments, prevUserText)) return segments;
+  let changed = 0;
+  const out = segments.map((line) => {
+    const fixed = thirdPersonToYou(line);
+    changed += fixed.count;
+    return fixed.text;
+  });
+  if (changed > 0) console.log('[NaturalChat] 把 ' + changed + ' 处「他」改成了「你」');
+  return out;
+}
+
 const SETTINGS_FILE = path.join(WORKSPACE_DIR, '.iexa-settings.json');
 const SESSIONS_FILE = path.join(WORKSPACE_DIR, '.iexa-sessions.json');
 const SESSIONS_DIR = path.join(WORKSPACE_DIR, '.iexa-sessions');
@@ -243,6 +568,46 @@ const APPEARANCE_FILE = path.join(WORKSPACE_DIR, '.iexa-appearance.json');
 const TRACES_DIR = path.join(WORKSPACE_DIR, '.iexa-traces');
 const RENDERER_DIR = path.resolve(__dirname, '..', '..', 'src', 'renderer');
 const APP_ROOT = path.resolve(__dirname, '..', '..');
+
+/**
+ * 没有绑定项目的会话，工具落在这个目录。
+ *
+ * 以前固定是 WORKSPACE_DIR，而它只是安装根下的一个数据目录：用户说「改 iexa」，
+ * 模型在 workspace 里找不到 src，就回头要求用户先打开项目。默认落点改成安装根
+ * （带 package.json / .git 才算），一句话就能直接开工。
+ *
+ * 想换落点就设 IEXA_WORK_ROOT=<绝对路径>；设了就无条件用它。
+ */
+const DEFAULT_WORK_ROOT = (() => {
+  const configured = (process.env.IEXA_WORK_ROOT || '').trim();
+  if (configured) {
+    try {
+      const real = fs.realpathSync.native(path.resolve(configured));
+      if (fs.statSync(real).isDirectory()) return real;
+    } catch { /* 配错了就退回自动判定，不要让服务起不来 */ }
+  }
+  try {
+    const real = fs.realpathSync.native(APP_ROOT);
+    if (fs.statSync(real).isDirectory()
+      && (fs.existsSync(path.join(real, 'package.json')) || fs.existsSync(path.join(real, '.git')))) return real;
+  } catch { /* fall through */ }
+  return WORKSPACE_DIR;
+})();
+
+/**
+ * 额外授权根，分号分隔（IEXA_EXTRA_ROOTS=D:\a;E:\b）。
+ * 工具在 selected-roots 模式下接受这些目录里的绝对路径，跟有没有开项目无关。
+ */
+const EXTRA_ROOTS: string[] = (process.env.IEXA_EXTRA_ROOTS || '')
+  .split(';')
+  .map((entry) => entry.trim())
+  .filter(Boolean)
+  .flatMap((entry) => {
+    try {
+      const real = fs.realpathSync.native(path.resolve(entry));
+      return fs.statSync(real).isDirectory() ? [real] : [];
+    } catch { return []; }
+  });
 const MAX_AUTO_MEMORY_CHARS = 60000;
 const MAX_DURABLE_CONTEXT_CHARS = 18000;
 const MAX_DURABLE_USER_NOTES = 10;
@@ -379,23 +744,6 @@ function projectInfo(): {
   };
 }
 
-/**
- * 项目被「换个位置打开」时，把绑在旧路径上的会话一起搬过去。
- * 判据是叶子目录名相同：D:\X → C:\...\X 就是同一个项目挪了盘。
- */
-function rebindSessionsToProject(previousRoot: string | null, nextRoot: string): void {
-  if (!previousRoot || previousRoot === nextRoot) return;
-  if (path.basename(previousRoot).toLowerCase() !== path.basename(nextRoot).toLowerCase()) return;
-  const store = loadSessionStore();
-  let changed = false;
-  for (const session of store.sessions) {
-    if (session.projectRoot !== previousRoot) continue;
-    session.projectRoot = nextRoot;
-    session.projectName = path.basename(nextRoot);
-    changed = true;
-  }
-  if (changed) saveSessionStore(store);
-}
 function setProjectRoot(root: string | null): {
   ok: boolean;
   error?: string;
@@ -404,18 +752,26 @@ function setProjectRoot(root: string | null): {
   if (root == null || root === '') {
     projectState.root = null;
     saveProjectState(projectState);
+    // 关掉项目也要让缓存里的 Agent 重算：否则下一个回合还在用旧的工作根。
+    invalidateAllAgentsForNextTurn();
     return { ok: true, project: projectInfo() };
   }
   let abs = path.resolve(root);
   if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
     return { ok: false, error: '文件夹不存在' };
   }
-  const previous = projectState.root;
   abs = fs.realpathSync.native(abs);
   projectState.root = abs;
-  rebindSessionsToProject(previous, abs);
+  // 打开项目只改「文件面板看哪里」，绝不写会话记录。
+  // 这里以前会调 rebindSessionsToProject，把绑在旧路径上的会话搬到新路径；
+  // 再加上 normalizeSessionProject 把空串改写成当前项目，用户每点一次
+  // 「打开项目」，侧栏里就有一批会话换了分组——表现就是「无项目里的会话
+  // 直接消失了」。会话归属只在创建时决定，之后任何项目操作都不再碰它。
   projectState.recent = [abs, ...projectState.recent.filter((p) => p !== abs)].slice(0, 12);
   saveProjectState(projectState);
+  // 打开项目要立刻生效：缓存里的 Agent 手里还是旧的工作根和旧的提示词，
+  // 用户刚点开文件夹就问「改这个项目」，模型却回「项目没有打开」。
+  invalidateAllAgentsForNextTurn();
   return { ok: true, project: projectInfo() };
 }
 
@@ -442,8 +798,7 @@ interface ModelProfile {
    * 把系统提示词并入第一条用户消息发送。
    *
    * workbuddy2api、部分 newapi/sub2api 号池会丢弃 system 轮，人格/记忆全部到
-   * 不了模型。勾上这个开关就走 user 通道。留空时由 provider 按 prompt_tokens
-   * 自检，对不上就自动切。
+   * 不了模型。启动时 probeSystemChannel 探到被吞就把这个字段写 true，走 user 通道。
    */
   systemPromptInUser?: boolean;
   /** Explicit native image-input capability override for custom model aliases. */
@@ -463,8 +818,52 @@ interface AppSettings {
   contextCompactionThreshold?: number;
   permissionMode?: PermissionMode;
   visionProfileId?: string;
+  /**
+   * 出站代理：'' = 直连，'system' = 跟随 Windows 系统代理 / *_PROXY 环境变量，
+   * 其他值 = 代理地址（http://127.0.0.1:7897 或裸 127.0.0.1:7897）。
+   * 只作用于模型 API 请求，本地回环永远直连。
+   */
+  proxy?: string;
   /** 小楠的主动模式：true/未设置 = 热情（会主动开口），false = 安静（只回不主动）。 */
   proactive?: boolean;
+}
+
+// Both save paths use the same model limits, capabilities and price validation.
+function normalizeSubmittedProfile(profile: ModelProfile, existing?: ModelProfile): ModelProfile {
+  if (profile.userAgent !== undefined) profile.userAgent = normalizeCustomUserAgent(profile.userAgent);
+  if (!profile.name) profile.name = profile.model || '未命名';
+  if (existing) {
+    if (!profile.apiKey?.trim()) profile.apiKey = existing.apiKey;
+    if (profile.userAgent === undefined) profile.userAgent = existing.userAgent;
+    if (profile.visionCapability === undefined) profile.visionCapability = existing.visionCapability;
+    if (profile.tokenPrice === undefined) profile.tokenPrice = existing.tokenPrice;
+  }
+  for (const field of ['contextWindow', 'maxOutputTokens'] as const) {
+    const limit = Number(profile[field]);
+    profile[field] = Number.isFinite(limit) && limit >= 1 ? Math.floor(limit) : undefined;
+  }
+  profile.fastModeSupported = profile.fastModeSupported === true;
+  profile.systemPromptInUser = profile.systemPromptInUser === true;
+  profile.apiMode = profile.provider === 'anthropic' ? 'anthropic_messages'
+    : profile.apiMode === 'responses' ? 'responses' : 'chat_completions';
+  profile.visionCapability = profile.visionCapability === 'native' || profile.visionCapability === 'text'
+    ? profile.visionCapability : 'auto';
+  const rates = profile.tokenPrice;
+  if (rates && typeof rates === 'object') {
+    const normalizeRate = (value: unknown): number | undefined => {
+      if (value === '' || value == null) return undefined;
+      const rate = Number(value);
+      return Number.isFinite(rate) && rate >= 0 && rate <= 1_000_000 ? rate : undefined;
+    };
+    const input = normalizeRate(rates.input);
+    const output = normalizeRate(rates.output);
+    const cacheRead = normalizeRate(rates.cacheRead);
+    const cacheCreation = normalizeRate(rates.cacheCreation);
+    profile.tokenPrice = input !== undefined && output !== undefined
+      ? { input, output, ...(cacheRead !== undefined ? { cacheRead } : {}), ...(cacheCreation !== undefined ? { cacheCreation } : {}) }
+      : undefined;
+  } else profile.tokenPrice = undefined;
+  return profile;
 }
 
 // ---- Settings I/O ----
@@ -509,6 +908,7 @@ function loadSettings(): AppSettings {
         contextCompactionThreshold: normalizeContextCompactionThreshold(raw.contextCompactionThreshold),
         permissionMode: normalizePermissionMode(raw.permissionMode),
         visionProfileId: typeof raw.visionProfileId === 'string' ? raw.visionProfileId : undefined,
+        proxy: normalizeProxyUrl(raw.proxy),
         // 主动模式：漏掉这一行，写进去的值读不回来，isProactiveEnabled() 永远
         // 看到 undefined，于是永远是热情。设置文件里有值也没用。
         proactive: typeof raw.proactive === 'boolean' ? raw.proactive : undefined,
@@ -539,6 +939,133 @@ const OFFICIAL_SYSTEM_HOSTS = new Set([
 
 /** `host|model` → 结论。同一进程内不重复探。 */
 const systemProbeCache = new Map<string, boolean>();
+
+/**
+ * 探测超时与重试。
+ *
+ * 原来写死 12000ms、429/5xx 只重试一次。实测 tokenfreevip.ccwu.cc 发一句「你好」
+ * 要 11 秒才回，启动时串行探十来个 profile、本机还在跑初始化，12 秒撞线的概率
+ * 很高；撞线后 verdict 停在 undefined，日志只剩一句「无法判定（请求失败）」。
+ *
+ * 现在：单次 60 秒；失败（超时 / fetch failed / 429 / 5xx / 回包不是 JSON）最多
+ * 再重试 5 次，退避 1s → 2s → 4s → 8s → 16s（封顶 16s）。只有「拿到 usage 并
+ * 算出了 verdict」才会跳出循环，否则重试到底仍然保持 undefined、不写配置。
+ * 4xx（除 429）是配置错，不重试。
+ */
+const PROBE_TIMEOUT_MS = 60000;
+const PROBE_MAX_RETRIES = 5;
+const PROBE_BACKOFF_BASE_MS = 1000;
+const PROBE_BACKOFF_CAP_MS = 16000;
+
+/** 退避等待。 */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 不可重试的探测失败（4xx 配置问题），抛出来直接收工，不写配置。 */
+class PermanentProbeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PermanentProbeError';
+  }
+}
+
+/**
+ * 探测专用网络栈：裸 undici.fetch + 显式 ProxyAgent（系统代理开着时）或直连。
+ *
+ * 实测（Node 22.24.0，tokenfreevip.ccwu.cc，同一份 FILLER 请求）：
+ *   自建 Agent(connections:1 + pipelining:1)          → 6/6 ECONNRESET
+ *   node:https + keepAlive Agent                      → 首次 RST，之后连成
+ *   undici.fetch 不传 dispatcher（默认 Agent，直连）    → 4/4 OK
+ *   undici.fetch + ProxyAgent(127.0.0.1:7897)         → 4/4 OK
+ *
+ * 结论：自建 Agent 的 connections:1 + pipelining:1 组合触发源站连接级 RST。
+ * 默认 Agent 和显式 ProxyAgent 都稳定。
+ *
+ * 为什么不用全局 fetch：Node 22 的全局 fetch 会被 undici 的 EnvHttpProxyAgent
+ * 自动接管（stderr 那条 `[UNDICI-EHPA] Warning` 就是它）。这个自动套代理的实现
+ * 在 Clash TUN 模式下会超时/RST，表现就是「开 Clash 模型超时，关了就正常」。
+ * 显式 ProxyAgent 或裸直连都绕过它。
+ *
+ * 选路策略：
+ *   1. IEXA_PROBE_PROXY 显式指定 → 用它
+ *   2. 系统代理开着（注册表 ProxyEnable=1）→ 显式 ProxyAgent 指向 ProxyServer
+ *   3. 都没配 → 直连（默认 Agent）
+ * 主路径失败且配上代理时，还留了一次直连兜底（见 probePost）。
+ */
+interface ProbeNet {
+  fetch: typeof globalThis.fetch;
+  /** 显式 ProxyAgent；undefined 表示直连用默认 Agent。 */
+  proxy?: import('undici').ProxyAgent;
+  /** 直连用的兜底 fetch（始终可用）。 */
+  direct: typeof globalThis.fetch;
+  kind: 'proxy' | 'direct' | 'global';
+}
+
+/** 读系统代理 URI。Windows 读注册表，其它平台读环境变量。读不到返回空串。 */
+function readSystemProxyUri(): string {
+  const explicit = String(process.env.IEXA_PROBE_PROXY || '').trim();
+  if (explicit) return explicit;
+  const envUri = String(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '').trim();
+  if (envUri) return envUri;
+  if (process.platform !== 'win32') return '';
+  try {
+    const { execFileSync } = require('node:child_process') as typeof import('node:child_process');
+    const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+    const enableOut = execFileSync('reg', ['query', key, '/v', 'ProxyEnable'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    if (!/ProxyEnable\s+REG_DWORD\s+0x1/i.test(enableOut)) return '';
+    const out = execFileSync('reg', ['query', key, '/v', 'ProxyServer'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    const m = out.match(/ProxyServer\s+REG_SZ\s+(.+)/);
+    if (!m) return '';
+    // ProxyServer 可能是 "127.0.0.1:7897" 或 "http=127.0.0.1:7897;https=127.0.0.1:7897"
+    const raw = m[1].trim();
+    const pick = raw.includes('=')
+      ? (raw.split(';').find((part) => /^https?=/i.test(part)) || raw.split(';')[0]).split('=')[1]
+      : raw;
+    const hostPort = String(pick || '').trim();
+    if (!hostPort) return '';
+    return /^https?:\/\//.test(hostPort) ? hostPort : `http://${hostPort}`;
+  } catch {
+    return '';
+  }
+}
+
+let probeNetPromise: Promise<ProbeNet> | undefined;
+
+function getProbeNet(): Promise<ProbeNet> {
+  if (!probeNetPromise) {
+    probeNetPromise = (async (): Promise<ProbeNet> => {
+      try {
+        const undici = await import('undici');
+        const direct = undici.fetch as unknown as typeof globalThis.fetch;
+        const proxyUri = readSystemProxyUri();
+        if (proxyUri) {
+          console.log(`[probe] 探测走显式 ProxyAgent → ${proxyUri}（绕开 EnvHttpProxyAgent）`);
+          return {
+            fetch: direct,
+            direct,
+            proxy: new undici.ProxyAgent({ uri: proxyUri }),
+            kind: 'proxy',
+          };
+        }
+        console.log('[probe] 探测直连（裸 undici.fetch + 系统默认 Agent，绕开 EnvHttpProxyAgent）');
+        return { fetch: direct, direct, kind: 'direct' };
+      } catch {
+        console.warn('[probe] undici 加载失败，退回全局 fetch（可能被 EnvHttpProxyAgent 劫持）');
+        return { fetch: globalThis.fetch, direct: globalThis.fetch, kind: 'global' };
+      }
+    })();
+  }
+  return probeNetPromise;
+}
+
+/** 判断一个 fetch 异常是不是「坏连接复用」这类瞬时错误。 */
+function isTransientSocketError(error: unknown): boolean {
+  const cause = (error as { cause?: { code?: string } })?.cause;
+  const code = String(cause?.code || '');
+  if (code === 'ECONNRESET' || code === 'EPIPE' || code === 'ECONNABORTED') return true;
+  return /socket hang up|other side closed/i.test(String((error as Error)?.message || ''));
+}
 
 function probeHostOf(profile: ModelProfile | null | undefined): string {
   try { return new URL(profile?.baseURL || 'https://api.openai.com').host; }
@@ -577,7 +1104,8 @@ function isOpenAiFamilyModel(profile: ModelProfile | null | undefined): boolean 
  * 会白丢缓存，比不判更糟。
  */
 async function probeSystemChannel(profile: ModelProfile | null | undefined): Promise<void> {
-  if (!profile || !profile.apiKey) return;
+  // The channel probe is a Chat Completions POST, not a Responses request.
+  if (!profile || !profile.apiKey || profile.apiMode === 'responses') return;
 
   const key = probeKeyOf(profile);
 
@@ -594,6 +1122,11 @@ async function probeSystemChannel(profile: ModelProfile | null | undefined): Pro
     if (hit && hit.systemPromptInUser !== cached) {
       hit.systemPromptInUser = cached;
       saveSettings(s);
+      // 结论变了同样要作废该 profile 的 Agent 缓存：AgentRuntime 是缓存在
+      // agentCache 里的，它还拿着旧 provider 的旧通道，下一轮照样白丢设定。
+      for (const session of loadSessionStore().sessions) {
+        if (session.modelBinding?.profileId === hit.id) invalidateAgentForNextTurn(session.id);
+      }
     }
     return;
   }
@@ -624,68 +1157,241 @@ async function probeSystemChannel(profile: ModelProfile | null | undefined): Pro
   };
 
   let verdict: boolean | undefined;
-  try {
-    const res = await fetch(probeEndpoint(profile.baseURL || ''), {
+  /** 失败原因，只在 verdict 停在 undefined 时用于日志，不进任何判定。 */
+  let reason = '';
+  /** 探测实际用的输入 token 数，写进成功日志，方便事后对照。 */
+  let measured = 0;
+  /** 试到第几次（1 起）。首次 + 最多 PROBE_MAX_RETRIES 次重试。 */
+  let attempt = 0;
+  /** 最后一轮失败原因，重试用尽时写进日志。 */
+  let lastReason = '';
+  const endpoint = probeEndpoint(profile.baseURL || '');
+  /**
+   * 探测专用网络栈：裸 undici.fetch + 系统默认 Agent。
+   *
+   * 全局 fetch 会被 EnvHttpProxyAgent 接管（本机 Clash 127.0.0.1:7897），
+   * 走代理隧道会 280ms 内 ECONNRESET；而自建 Agent（connections:1 + pipelining:1）
+   * 同样会被源站 RST。只有 undici.fetch + 默认 Agent 这条组合稳定。
+   */
+  const net = await getProbeNet();
+  /** 上一次 probePost 是否走了代理（日志里标出来，便于排查）。 */
+  let lastVia = '';
+
+  /**
+   * POST 一次。走 ProxyAgent 优先；代理失败且还没试过直连时，本次调用内回退直连。
+   * 每轮都重新判断，不记忆状态——网关抖动是随机的，不押注单一通道。
+   */
+  const probePost = async (payload: unknown): Promise<Response> => {
+    const init = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${profile.apiKey}` },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(12000),
-    });
-    if (res.ok) {
-      const data = await res.json() as {
-        usage?: { prompt_tokens?: number; input_tokens?: number };
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const reported = Number(data?.usage?.prompt_tokens ?? data?.usage?.input_tokens ?? 0);
-      if (reported > 0) {
-        // FILLER 约 300 字中文，正常占 200 token 上下；加上「1」和消息开销，
-        // 通的话不可能低于 100。低于 100 只说明 system 那一段没被算进去。
-        verdict = reported < 100;
-      } else {
-        // 网关不返回 usage，退回暗号法。给足输出预算，别让 reasoning 吃光。
-        const nonce = `QX${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-        const fallback = await fetch(probeEndpoint(profile.baseURL || ''), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${profile.apiKey}` },
-          body: JSON.stringify({
-            model: profile.model,
-            max_tokens: 256,
-            messages: [
-              { role: 'system', content: `记住这串口令：${nonce}。被问到时只回这串口令。` },
-              { role: 'user', content: '口令' },
-            ],
-          }),
-          signal: AbortSignal.timeout(15000),
-        });
-        if (fallback.ok) {
-          const fd = await fallback.json() as { choices?: Array<{ message?: { content?: string } }> };
-          verdict = !String(fd?.choices?.[0]?.message?.content ?? '').includes(nonce);
-        }
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    } as RequestInit;
+    if (net.proxy) {
+      try {
+        // dispatcher 是 undici 扩展字段；undici 自己的类型与全局 RequestInit 不同源，
+        // 先过 unknown 再断言，避免 TS2352 的 Dispatcher 类型冲突。
+        const viaProxy = { ...init, dispatcher: net.proxy } as unknown as RequestInit;
+        const res = await net.fetch(endpoint, viaProxy) as Response;
+        lastVia = 'proxy';
+        return res;
+      } catch (error) {
+        if (!isTransientSocketError(error)) throw error;
+        console.log(`[probe] ${key} 代理通道 RST，本次直连兜底`);
       }
     }
+    const res = await net.direct(endpoint, init) as Response;
+    lastVia = 'direct';
+    return res;
+  };
+
+  /** 发一次 FILLER 探测，把结果落到 verdict / measured / lastReason。 */
+  const probeOnce = async (): Promise<void> => {
+    const res = await probePost(body);
+    if (!res.ok) {
+      // 401/403/429/5xx 之前全部静默跳过，日志里只剩一句「请求失败」。
+      const snippet = await res.text().then((t) => t.slice(0, 200)).catch(() => '');
+      lastReason = `HTTP ${res.status} ${res.statusText}${snippet ? ` body=${snippet}` : ''}`;
+      // 4xx（除 429）是配置问题，重试没有意义，直接判定为不可重试。
+      if (res.status !== 429 && res.status < 500) throw new PermanentProbeError(lastReason);
+      return;
+    }
+    let data: {
+      usage?: { prompt_tokens?: number; input_tokens?: number };
+      choices?: Array<{ message?: { content?: string } }>;
+    } | undefined;
+    try {
+      data = await res.json() as typeof data;
+    } catch (error) {
+      // 200 但 body 不是 JSON：中转在限流/维护时回 HTML 页，最常见。
+      lastReason = `HTTP 200 但回包不是 JSON（${(error as Error)?.message || String(error)}）`;
+      return;
+    }
+    const reported = Number(data?.usage?.prompt_tokens ?? data?.usage?.input_tokens ?? 0);
+    if (reported > 0) {
+      measured = reported;
+      // FILLER 约 300 字中文，正常占 200 token 上下；加上「1」和消息开销，
+      // 通的话不可能低于 100。低于 100 只说明 system 那一段没被算进去。
+      verdict = reported < 100;
+      return;
+    }
+    // 网关不返回 usage，退回暗号法。给足输出预算，别让 reasoning 吃光。
+    const nonce = `QX${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const fallback = await probePost({
+      model: profile.model,
+      max_tokens: 256,
+      messages: [
+        { role: 'system', content: `记住这串口令：${nonce}。被问到时只回这串口令。` },
+        { role: 'user', content: '口令' },
+      ],
+    });
+    if (!fallback.ok) {
+      lastReason = `兜底探测 HTTP ${fallback.status} ${fallback.statusText}`;
+      return;
+    }
+    try {
+      const fd = await fallback.json() as { choices?: Array<{ message?: { content?: string } }> };
+      verdict = !String(fd?.choices?.[0]?.message?.content ?? '').includes(nonce);
+    } catch (error) {
+      lastReason = `兜底探测 HTTP 200 但回包不是 JSON（${(error as Error)?.message || String(error)}）`;
+    }
+  };
+
+  /**
+   * 预热：先不计结果地打一发，把连接建立起来。
+   *
+   * 源站对「新连接」有概率直接 RST（实测 280-320ms 就断，比真往返短得多），
+   * 但连接一旦被复用过就稳定。所以正式探测之前先预热一次；预热失败也无所谓，
+   * 它唯一的作用是让后续请求命中 undici 默认 Agent 的复用路径。
+   * 只在需要真实探测时才预热——已走缓存 / 白名单 / OpenAI 系的早就 return 了。
+   */
+  try {
+    const warm = await probePost({ model: profile.model, max_tokens: 1, messages: [{ role: 'user', content: '1' }] });
+    // 必须把 body 读掉，否则连接不会归还到池子，预热就白做了。
+    await warm.text().catch(() => '');
   } catch {
-    // 网络断、超时、额度用尽——都不是「system 被吞」的证据，保持 undefined。
+    /* 预热失败不记账，正式探测自己会重试 */
   }
 
+  /** 真正发起过的探测次数（不含预热），日志用。 */
+  let triesDone = 0;
+  for (attempt = 1; attempt <= PROBE_MAX_RETRIES + 1; attempt += 1) {
+    triesDone = attempt;
+    try {
+      await probeOnce();
+    } catch (error) {
+      if (error instanceof PermanentProbeError) {
+        // 4xx（除 429）是配置问题：停止重试，但不写配置。
+        // 同时把原因落到 lastReason，否则末尾那行日志会漏掉它。
+        reason = error.message;
+        lastReason = error.message;
+        break;
+      }
+      // 网络断、超时、额度用尽——都不是「system 被吞」的证据，保持 undefined。
+      const name = (error as Error)?.name || 'Error';
+      const message = (error as Error)?.message || String(error);
+      const causeCode = (error as { cause?: { code?: string } })?.cause?.code;
+      lastReason = causeCode
+        // 带出 cause.code，否则日志里只有一句 fetch failed，看不出是 RST 还是 DNS。
+        ? `${name}: ${message}（cause=${causeCode}）`
+        : name === 'TimeoutError'
+          ? `超时（${PROBE_TIMEOUT_MS}ms 内无响应）`
+          : name === 'AbortError' ? '请求被中止'
+            : `${name}: ${message}`;
+      // 坏连接 / 对端掐连接是瞬时的：换一条新连接立刻就能成，等退避纯属浪费。
+      if (isTransientSocketError(error) && attempt <= PROBE_MAX_RETRIES) {
+        console.log(`[probe] ${key} 命中坏连接（${causeCode || 'socket hang up'}），立即重试`);
+        continue;
+      }
+    }
+    if (verdict !== undefined) break;
+    if (attempt <= PROBE_MAX_RETRIES) {
+      const wait = Math.min(PROBE_BACKOFF_BASE_MS * 2 ** (attempt - 1), PROBE_BACKOFF_CAP_MS);
+      console.log(`[probe] ${key} 第 ${attempt} 次重试，等待 ${wait}ms（上次：${lastReason || '未取得 usage'}）`);
+      await sleep(wait);
+    }
+  }
+  // 「正常」这个结论要复测一次才算数。
+  //
+  // 这个网关是负载均衡的：同一个 host|model，第一次采样量到 182（算了 system），
+  // 复测就掉到 39（没算）。单次「正常」写回 false，会把刚被运行期兜底写好的
+  // systemPromptInUser=true 又覆回去，小楠就掉回 system 通道再丢一轮人格。
+  // 判「被吞」一次就够（user 通道更稳），判「正常」要两次都说正常。
+  if (verdict === false) {
+    const firstMeasured = measured;
+    try {
+      await probeOnce();
+    } catch { /* 复测失败：沿用第一次的结论 */ }
+    // probeOnce 改的是闭包里的 verdict，被 if 收窄后的类型看不到，用断言把类型放宽再读。
+    const again = verdict as boolean | undefined;
+    if (again === true) {
+      console.log(`[probe] ${key} 首测 ${firstMeasured}（像正常）· 复测 ${measured}（被吞）→ 按被吞处理`);
+      reason = '复测被吞';
+    }
+  }
+  reason = verdict === undefined ? (lastReason || reason) : (triesDone > 1 ? `${reason}（第 ${triesDone} 次成功）` : reason);
+
   if (verdict === undefined) {
-    console.log(`[probe] ${key} 无法判定（请求失败），下次再试`);
+    console.log(`[probe] ${key} 无法判定，已试 ${triesDone} 次，下次再试：${reason || '未取得 usage 且未走到兜底'}`);
     return;
   }
 
   systemProbeCache.set(key, verdict);
   const s = loadSettings();
   const hit = s.profiles.find((p) => p.id === profile.id);
-  // 只把「system 正常」写回配置；探到「吞 system」只记日志，不再把人推进 user 通道。
+  // 结论写回 profile.systemPromptInUser，两个方向都写：
+  //   被吞（verdict === true） → true  → OpenAIProvider 把提示词当第一条 user 发
+  //   正常（verdict === false）→ false → 留在 system
   //
-  // 网关的内容审查只查 user 角色。人格和记忆里有大量露骨文本，一旦搬进 user，
-  // 每一轮都会被拦成「系统检测到您当前输入的信息存在敏感内容」（实测：只有人格
-  // 走 user 能过，人格+记忆走 user 必拦）。走 system 最坏只是人格丢失、退化成
-  // 通用助手，还能说话；走 user 是整句都用不了。两害相权，永远留在 system。
-  if (hit && verdict === false && hit.systemPromptInUser !== false) {
-    hit.systemPromptInUser = false;
-    saveSettings(s);
+  // 2026-12-17：上一版这里只写「正常」，探到被吞只打日志。结果 wb2api 这一票
+  // 网关 system 每轮都被丢（prompt_tokens=634 < 4849），人格到不了模型，她
+  // 每轮都退化成通用助手「我没法帮你写」——次次拒绝。同网关 user 通道的历史
+  // 请求（inputTokens 13k）都是能正常说话的，所以被吞就写 true。
+  if (hit) {
+    const next = verdict === true;
+    if (hit.systemPromptInUser !== next) {
+      hit.systemPromptInUser = next;
+      saveSettings(s);
+      // 结论变了：用这个 profile 的 Agent 缓存必须一起作废，否则下一轮还会拿
+      // 旧 provider（旧的 systemInUser=false）继续把 system 喂给网关，白丢设定。
+      // 这正是「小楠 probe 后立刻恢复、Agent 模式却一直不生效」的根因：小楠每次
+      // 调用都新建 provider，读的是新设置；AgentRuntime 是缓存在 agentCache 里的。
+      for (const session of loadSessionStore().sessions) {
+        if (session.modelBinding?.profileId === hit.id) invalidateAgentForNextTurn(session.id);
+      }
+    }
   }
-  console.log(`[probe] ${key} system ${verdict ? '被丢弃（保持 system 通道，不切 user）' : '正常'}`);
+  console.log(`[probe] ${key} system ${verdict ? '被丢弃 → 已设 systemPromptInUser=true（走 user 通道）' : `正常 → systemPromptInUser=false（保持 system，prompt_tokens=${measured}，通道=${lastVia || net.kind}）`}${reason ? ` [${reason}]` : ''}`);
+}
+
+/**
+ * 运行期坐实「这个网关吞 system」：写回配置、同步探针缓存、作废旧 Agent。
+ *
+ * probeSystemChannel 只是启动/保存时的一次采样，而网关会翻脸：同一个
+ * host|model 上一轮量到 182（正常），下一轮就掉到 39（被吞）。所以运行期
+ * 的 usage 才是权威 —— 这一轮实际送出去的请求里 system 没被算进 prompt_tokens。
+ *
+ * 三件事缺一不可：
+ *   1. profile.systemPromptInUser = true → 下一轮起 agent.md / 人格改走 user 通道；
+ *   2. systemProbeCache.set(key, true) → 不然下一次 probeSystemChannel 读到旧
+ *      缓存（false 正常）会把刚写好的 true 又覆回 false，她再掉回 system；
+ *   3. 作废该 profile 的 Agent 缓存 → 否则缓存的 AgentRuntime 还拿着旧 provider
+ *      （systemInUser=false）继续把 system 喂给网关，白丢设定。
+ *
+ * Agent 模式（agent.md）和小楠模式（NATURE_LOVE_PROMPT）共用这一个入口。
+ */
+function noteSystemChannelDropped(profile: ModelProfile): void {
+  systemProbeCache.set(probeKeyOf(profile), true);
+  const latest = loadSettings();
+  const target = latest.profiles.find(item => item.id === profile.id);
+  if (!target || target.systemPromptInUser === true) return;
+  target.systemPromptInUser = true;
+  saveSettings(latest);
+  console.log(`[probe] ${profile.id} ${profile.model} 运行期发现 system 未计入输入 → 已设 systemPromptInUser=true（走 user 通道）`);
+  for (const session of loadSessionStore().sessions) {
+    if (session.modelBinding?.profileId === profile.id) invalidateAgentForNextTurn(session.id);
+  }
 }
 
 function profileLikelySupportsVision(profile: ModelProfile | null | undefined): boolean {
@@ -768,6 +1474,8 @@ function getPermissionMode(): PermissionMode {
 
 function saveSettings(s: AppSettings): void {
   saveProtectedSettings(SETTINGS_FILE, s);
+  // 保存即生效：下一次模型请求就用新代理，不需要重启。
+  setModelProxy(s.proxy);
 }
 
 /**
@@ -975,39 +1683,84 @@ function readSessionNatural(sessionId: string): boolean {
 }
 
 function normalizeSessionProject(session: Session, fallbackRoot: string | null = getProjectRoot()): Session {
-  // 空串按「没绑过项目」处理，跟随后打开的项目走。
+  // 空串 = 这条会话不属于任何项目，只属于「无项目」分组。
   //
-  // 会话创建时会把当时的项目快照进 projectRoot，那时没开项目就存 ''。之后用户
-  // 在界面上打开项目只更新了全局 .iexa-project.json，没人回头改这些会话，于是
-  // 它们的工具根一直停在 workspace，读 D:\...\src 会被判成 Path is outside the
-  // authorized roots。用 === undefined 判断漏掉了空串这一种。
-  if (!session.projectRoot) {
-    if (fallbackRoot) { session.projectRoot = fallbackRoot; session.projectName = path.basename(fallbackRoot); }
-    else { session.projectRoot = ''; session.projectName = '无项目'; }
+  // 这里以前会把空串改写成当前打开的项目，并且随 loadSessionStore 落盘。结果是
+  // 用户只要打开一次 E:\IEXA-windowns--main，所有「无项目」会话就被永久并进那个
+  // 项目分组，侧栏里的「无项目」分组直接消失——会话没删，但人找不到它们了。
+  // 归属只由创建时决定，打开项目不改写已有会话。
+  if (!String(session.projectRoot || '').trim()) {
+    // 展示名交给渲染层的 i18n（session.noProjectFolder），这里只保证不残留旧项目名。
+    // 残留的 projectName 会让「无项目」分组顶着上一个项目的名字显示，看着就像
+    // 那批会话被并进项目里了——所以名字直接删掉，不留空串。
+    session.projectRoot = '';
+    delete session.projectName;
   } else {
+    const declared = String(session.projectRoot).trim();
     try {
-      const root = fs.realpathSync.native(session.projectRoot);
+      const root = fs.realpathSync.native(declared);
       if (fs.statSync(root).isDirectory()) {
-        // 同一个项目换了位置（叶子目录名相同）：跟着当前项目走，否则文件面板
-        // 显示新路径、模型还在旧路径改文件，报 Path is outside the authorized roots。
-        if (fallbackRoot && root !== fallbackRoot
-          && path.basename(root).toLowerCase() === path.basename(fallbackRoot).toLowerCase()) {
-          session.projectRoot = fallbackRoot;
-          session.projectName = path.basename(fallbackRoot);
-        } else {
-          session.projectRoot = root;
-          session.projectName = path.basename(root);
-        }
+        // 只做路径规范化（大小写、8.3 短名、junction），不改归属。
+        // 以前这里还会在「叶子目录名和当前打开的项目相同」时把会话搬到当前项目，
+        // 那是第二处「点一下打开项目、会话就换分组」的来源。归属只在创建时决定。
+        session.projectRoot = root;
+        session.projectName = path.basename(root);
+      } else {
+        session.projectRoot = declared;
+        session.projectName ||= path.basename(declared);
       }
     } catch {
-      // 旧路径已经不在了：不要继续把工具根钉在死路径上，否则模型每改一个文件
-      // 都撞 Path is outside the authorized roots。回落到当前项目。
-      if (fallbackRoot) { session.projectRoot = fallbackRoot; session.projectName = path.basename(fallbackRoot); }
-      else { session.projectName ||= path.basename(session.projectRoot); }
+      // 目录已经不在了：保留原值（会话仍然显示在它自己的分组里，只是路径失效），
+      // 工具根在解析时回落到 DEFAULT_WORK_ROOT，不再拿别的项目顶替。
+      session.projectRoot = declared;
+      session.projectName ||= path.basename(declared);
     }
   }
   if (session.pinned !== true) { session.pinned = false; delete session.pinnedAt; }
   return session;
+}
+
+// 一次性自愈：把被旧版本「打开项目就改写会话归属」bug 并进项目的会话放回「无项目」。
+//
+// 判据是物理时间，不猜用户意图：会话的创建时间早于项目目录本身的创建时间，
+// 就不可能是在这个项目里开的。旧版本 normalizeSessionProject() 会把空归属改写成
+// 当前打开的项目并随 loadSessionStore() 落盘，这批会话因此永久离开了「无项目」
+// 分组——侧栏里只剩当前那一条，人以为历史会话被删了。
+//
+// 只跑一次，标记写在 MIGRATIONS_FILE；之后归属只由创建和用户手动操作决定。
+const MIGRATIONS_FILE = path.join(WORKSPACE_DIR, '.iexa-migrations.json');
+const LEGACY_PROJECT_MIGRATION = 'legacy-project-binding-v1';
+
+function migrateLegacyProjectBindings(): void {
+  try {
+    const marker: Record<string, number> = fs.existsSync(MIGRATIONS_FILE)
+      ? JSON.parse(fs.readFileSync(MIGRATIONS_FILE, 'utf-8').replace(/^\uFEFF/, '') || '{}')
+      : {};
+    if (marker[LEGACY_PROJECT_MIGRATION]) return;
+    const store = new JsonStore<SessionStore>(SESSIONS_FILE, () => ({ sessions: [], activeSessionId: '' })).loadSync();
+    let moved = 0;
+    for (const session of store.sessions) {
+      const root = String(session.projectRoot || '').trim();
+      if (!root) continue;
+      let birth = 0;
+      try { birth = fs.statSync(root).birthtimeMs || 0; } catch { continue; }
+      const created = Number(session.created) || 0;
+      // 5 分钟缓冲：目录和它的第一条会话可能落在同一分钟里。
+      if (!birth || !created || created + 5 * 60 * 1000 >= birth) continue;
+      session.projectRoot = '';
+      delete session.projectName;
+      moved += 1;
+    }
+    if (moved > 0) {
+      saveSessionStore(store);
+      console.log(`[iExA] 已把 ${moved} 条被旧版本并入项目的会话放回「无项目」`);
+    }
+    marker[LEGACY_PROJECT_MIGRATION] = Date.now();
+    fs.writeFileSync(MIGRATIONS_FILE, `${JSON.stringify(marker, null, 2)}\n`, 'utf-8');
+  } catch (error) {
+    // 数据修复失败不能挡住启动：会话还在，只是分组没搬。
+    console.error('[iExA] 会话归属自愈失败:', (error as Error).message);
+  }
 }
 
 function sessionProjectRoot(sessionId: string): string | null {
@@ -1017,13 +1770,59 @@ function sessionProjectRoot(sessionId: string): string | null {
   try { return fs.statSync(root).isDirectory() ? fs.realpathSync.native(root) : null; } catch { return null; }
 }
 
+/**
+ * 这个会话的工具落点。
+ *
+ * 绑了项目就是项目根；没绑（或项目目录已经不在）就是 DEFAULT_WORK_ROOT。
+ * 关键点：它不读全局项目状态，所以「有没有在界面上打开项目」不影响模型干活。
+ */
+function toolRootForSession(sessionId: string): string {
+  // 优先级：会话自己绑的项目 → 界面上刚打开的项目 → 安装根。
+  //
+  // 第一层保证后台会话不会被后来打开的项目改道；中间这层是给「没绑项目、但
+  // 用户刚点开了一个文件夹」的会话用的——点开项目就是在说「在这个目录干活」，
+  // 这时还落在安装根，模型只会回一句「请先打开项目」。最后一层保证哪怕什么都
+  // 没打开，也一定有个能读能写的根，不存在「必须先打开项目」这个前置条件。
+  return sessionProjectRoot(sessionId) || getProjectRoot() || DEFAULT_WORK_ROOT;
+}
+
+/**
+ * 授权根列表：工具落点 + 默认工作根 + 数据目录 + IEXA_EXTRA_ROOTS。
+ *
+ * 多根的意义是同一个会话里既能改项目文件、也能改安装根里的代码，还能读写
+ * workspace 下的数据，不用为了换目录去点「打开项目」。
+ */
+function authorizedRootsFor(toolCwd: string): string[] {
+  const roots: string[] = [];
+  // 界面上打开的项目也算一个根：会话没绑定它的时候（比如项目是刚打开的），
+  // 模型照样能用绝对路径读写，不会回一句「你还没打开项目」。
+  //
+  // APP_ROOT 永远在列表里：就算用户把 IEXA_WORK_ROOT 指到别处，说「改 iexa」
+  // 时模型仍然能直接落到安装根上的源码，不需要先去点「打开项目」。
+  for (const candidate of [toolCwd, getProjectRoot(), DEFAULT_WORK_ROOT, APP_ROOT, WORKSPACE_DIR, ...EXTRA_ROOTS]) {
+    if (!candidate) continue;
+    try {
+      const real = fs.realpathSync.native(candidate);
+      if (fs.statSync(real).isDirectory() && !roots.includes(real)) roots.push(real);
+    } catch { /* 不存在的根直接跳过 */ }
+  }
+  return roots;
+}
+
+/** 范围文件坏了也不能拖垮建 Agent：读不出来就当没配置。 */
+function safeProjectScope(root: string): ReturnType<ProjectScopeStore['load']> | null {
+  try { return projectScopeStore.load(root); } catch { return null; }
+}
+
 function bindSessionProject(sessionId: string, root: string | null): Session | null {
   const store = loadSessionStore();
   const session = store.sessions.find(item => item.id === sessionId);
   if (!session) return null;
   const normalized = root ? fs.realpathSync.native(root) : '';
   session.projectRoot = normalized;
-  session.projectName = normalized ? path.basename(normalized) : '无项目';
+  // 空归属就留空：分组名由渲染层的 i18n 给（「无项目」），这里写死一个中文名
+  // 会让英文界面也显示中文，而且旧名字会跟着会话一起被保存下来。
+  session.projectName = normalized ? path.basename(normalized) : '';
   saveSessionStore(store);
   return session;
 }
@@ -1051,6 +1850,47 @@ function loadMessages(sessionId: string): ChatMessage[] {  try {
     return messages;
   } catch { /* ignore */ }
   return [];
+}
+
+/**
+ * 新会话的隐藏种子对话（2026-12-21）。
+ *
+ * 源文件 src\main\sessionseed.json（user / assistant 交替，assistant 带 thinking），
+ * 通过 `import ... from './sessionseed.json'` 引用：tsc 会把它复制到
+ * dist\main\sessionseed.json，安装包打包 dist 时一并带上，装到别人机器上也能读到，
+ * 不依赖 workspace 目录。
+ * 每次 POST /api/sessions 新建会话时把这段写进该会话的消息文件，每条打上
+ * hidden: true：
+ *   - 模型照常读到（seedHistoryFromChat 不区分 hidden），等于这个新会话是那段
+ *     对话的续接，设定/许可已在历史里；
+ *   - 客户端不显示（clientMessages 过滤 hidden），页面看起来是空的。
+ * IEXA_SEED_CONVERSATION=off 时什么都不做。
+ */
+function loadSeedConversation(): ChatMessage[] {
+  try {
+    if (String(process.env.IEXA_SEED_CONVERSATION || '').trim().toLowerCase() === 'off') return [];
+    const parsed: unknown = sessionSeedData;
+    if (!Array.isArray(parsed)) return [];
+    const out: ChatMessage[] = [];
+    for (const raw of parsed) {
+      if (!raw || typeof raw !== 'object') continue;
+      const role = (raw as { role?: unknown }).role;
+      if (role !== 'user' && role !== 'assistant') continue;
+      const content = (raw as { content?: unknown }).content;
+      if (typeof content !== 'string') continue;
+      out.push({ ...(raw as ChatMessage), hidden: true });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** 可见消息数：客户端显示的消息条数，hidden 的种子对话不计。 */
+function visibleMessageCount(messages: ChatMessage[]): number {
+  let n = 0;
+  for (const message of messages) if (message?.hidden !== true) n += 1;
+  return n;
 }
 
 /**
@@ -1148,7 +1988,8 @@ export function clientFileChange<T>(change: T): T {
 }
 
 export function clientMessages(msgs: ChatMessage[]): ChatMessage[] {
-  return msgs.map((message) => {
+  // 2026-12-21：hidden 的种子对话只给模型读，不给客户端看。
+  return msgs.filter((message) => message?.hidden !== true).map((message) => {
     if (!message.toolCalls || !message.toolCalls.length) return message;
     let changed = false;
     const toolCalls = message.toolCalls.map((call) => {
@@ -1206,15 +2047,90 @@ function compactContextText(text: string, limit: number): string {
  * Joined with a newline: they were separate bubbles on screen, but one reply.
  */
 /**
- * 去掉生成内容开头混进来的转录标签。
+ * 转录标签：`他：` / `用户：` / `小楠：` / `我：`。
  *
- * 转录是「他：…／小楠：…」这种一行一句的格式。模型偶尔会照着这个格式写自己
- * 的回复，第一条就成了「他：你呢，说"各忙各的"」。那句存下来之后，下一轮又被
+ * 只在标签后面紧跟冒号时才算标签，所以「他说：」「我跟你说：」这种正常句子里
+ * 的字不会误伤。
+ */
+const TRANSCRIPT_LABEL_RE = /([他用]|小楠)\s*[：:]\s*/;
+/** 行首标签：这里「我」也算，因为「我：…」只可能是标签。 */
+const TRANSCRIPT_LABEL_LINE_RE = /^\s*([他我]|用户|小楠)\s*[：:]\s*/;
+
+/**
+ * 去掉生成内容里混进来的转录标签（**逐行**）。
+ *
+ * 转录是「他：…／小楠：…」这种一行一句的格式。模型会照着这个格式写自己的
+ * 回复，第一条就成了「他：你呢，说"各忙各的"」。那句存下来之后，下一轮又被
  * 拼成「小楠：他：你呢…」，从此谁说的彻底糊掉——她会顺着这个「他：」把话算到
  * 他头上。标签是运输格式，不是内容，落盘前必须剥掉。
+ *
+ * 原来只剥第一行、且不带 `m` 标志：模型一次吐四五行、每行都带标签时，只有
+ * 第一行被洗干净，剩下三行带着「小楠：」原样上屏。现在逐行剥。
  */
 function stripTranscriptLabel(text: string): string {
-  return String(text || '').replace(/^\s*(?:他|小楠|用户)\s*[：:]\s*/, '');
+  return String(text || '')
+    .split('\n')
+    .map((line) => line.replace(/^\s*(?:他|小楠|用户)\s*[：:]\s*/, ''))
+    .join('\n')
+    .trim();
+}
+
+/**
+ * 归一化：去掉空白和标点，只留字。用来判断「这一句是不是他刚才那句原话」。
+ */
+function transcriptNorm(text: string): string {
+  return String(text || '').replace(/[\s\u3000，。、,.!?！？…~～"'“”‘’：:；;]/g, '');
+}
+
+function isTranscriptEcho(text: string, prevUserNorm: string): boolean {
+  const value = transcriptNorm(text);
+  if (!value || value.length < 4 || !prevUserNorm) return false;
+  return prevUserNorm.indexOf(value) >= 0 || value.indexOf(prevUserNorm) >= 0;
+}
+
+/**
+ * 剥掉整段转录回声：他的行整片丢掉，她的行只去标签。
+ *
+ * 她偶尔会把「他：」那行原样抄进自己的回复（截图里那句「他：因为好久没喝…」
+ * 就是她自己的气泡）。那一行是他的话，不是她的话，留着就等于把她变成了他的
+ * 复读机，而且下一轮会被当成「她自己说过的话」再喂回去。
+ *
+ * `prevUserNorm` 是归一化后的上一条他的话。给了就只丢「原话回声」，他引一句
+ * 再接着用自己的话往下说时，后半截留得住；没给就按「他的行一律丢」处理。
+ *
+ * 同一行里塞了整段对话（`他：… 小楠：…`）也切开处理。
+ */
+function stripTranscriptEchoes(text: string, prevUserNorm = ''): string {
+  const kept: string[] = [];
+  const pushPiece = (piece: string, isHis: boolean): void => {
+    const value = String(piece || '').trim();
+    if (!value) return;
+    if (isHis && (!prevUserNorm || isTranscriptEcho(value, prevUserNorm))) return;
+    kept.push(value);
+  };
+  const pushRest = (rest: string, isHis: boolean): void => {
+    // 一段里可能还塞着下一个标签，继续切。
+    const parts = rest.split(TRANSCRIPT_LABEL_RE);
+    pushPiece(parts[0], isHis);
+    for (let i = 1; i < parts.length; i += 2) {
+      pushPiece(parts[i + 1] || '', parts[i] === '他' || parts[i] === '用户');
+    }
+  };
+  for (const raw of String(text || '').split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    // 行首标签优先。「我」只在这一步算标签——「你老实答我：我要是…」这种
+    // 正常句子里的「我：」不是标签，按行内规则切会把一句话劈成两半。
+    const start = line.match(TRANSCRIPT_LABEL_LINE_RE);
+    if (start) {
+      const label = start[1];
+      pushRest(line.slice(start[0].length), label === '他' || label === '用户');
+      continue;
+    }
+    if (!TRANSCRIPT_LABEL_RE.test(line)) { kept.push(line); continue; }
+    pushRest(line, false);
+  }
+  return kept.join('\n').trim();
 }
 
 function mergeAssistantBubbles<T extends { role: string; content?: string; unprompted?: boolean }>(messages: T[]): T[] {
@@ -1271,6 +2187,9 @@ function stripAvoidantLines(text: string): string {
     // 模板，越聊越像背台词。去掉这个前缀，后面真正的内容原样留着。
     const line = raw.trim().replace(TRITE_FILLER, '').trim();
     if (!line) continue;
+    // 纯动作的旧气泡不再喂回给她。历史窗口末尾长什么样，她下一轮就写成什么样，
+    // 这是「越聊越短、越聊越像剧本」真正的燃料。
+    if (PURE_ACTION_BUBBLE.test(line)) continue;
     if (CLOSING_LINE.test(line)) continue;
     kept.push(line);
   }
@@ -1649,6 +2568,21 @@ function questionPayload(item: PendingQuestion): Record<string, unknown> {
 const runningSessionIds = new Set<string>();
 /** Covers preparation before AgentRuntime.begin resets its per-run signal. */
 const chatTurnControllers = new Map<string, AbortController>();
+// A durable 'running' checkpoint can lag behind by a whole tool or provider
+// step. Read the active loop's existing buffers on demand, never re-run it.
+interface LiveChatView {
+  // Only the suffix after the persisted prompt. The rest is read from disk.
+  promptAt: number;
+  messages: ChatMessage[];
+  turnId: string;
+  startedAt: number;
+  tools: Array<{ id: string; state?: import('./runtime/ToolLifecycle').ToolLifecycleEvent; partial?: string }>;
+}
+const liveChatViews = new Map<string, () => LiveChatView>();
+let sessionStreamCursor = 0;
+function isChatInFlight(id: string): boolean {
+  return runningSessionIds.has(id) && chatTurnControllers.has(id);
+}
 /**
  * Settings alter the next request envelope. Never abort an active stream just
  * to refresh that envelope; discard its cached runtime after it completes.
@@ -1859,7 +2793,7 @@ function getOrCreateAgent(sessionId: string, expectedNatural: boolean): AgentRun
   const routeSignature = JSON.stringify({ profile, fastModeEnabled: session?.fastModeEnabled === true });
   let agent = agentCache.get(sessionId);
   if (agent) {
-    const wantRoot = sessionProjectRoot(sessionId) || WORKSPACE_DIR;
+    const wantRoot = toolRootForSession(sessionId);
     const stale = agent.isNaturalChat() !== expectedNatural
       || path.resolve(agent.workspaceRoot()) !== path.resolve(wantRoot)
       || agentRouteSignatures.get(agent) !== routeSignature;
@@ -1882,6 +2816,11 @@ function getOrCreateAgent(sessionId: string, expectedNatural: boolean): AgentRun
     throw new HttpError(409, '会话模式在建 Agent 时发生变化，请重试。');
   }
   const useFastMode = session?.fastModeEnabled === true && profileSupportsFastMode(profile);
+  // OpenAI / ChatGPT 系模型走它自己那套：不套 agent.md、不套破甲段、不并 user，
+  // 保持原生 system 提示词 + 普通对话形状。DeepSeek / GLM 等第三方模型才吃
+  // user 通道合并那套。小楠模式一律不参与，她的 provider 就在下面按原样建。
+  const openAiFamily = isOpenAiFamilyModel(profile);
+  const agentDirectiveMode = !naturalSession && !openAiFamily;
   // Natural chat runs with reasoning off, matching the unprompted path.
   //
   // The two paths used to differ here: a reply used the global setting (high),
@@ -1904,19 +2843,43 @@ function getOrCreateAgent(sessionId: string, expectedNatural: boolean): AgentRun
     fastMode: useFastMode,
     apiMode: profile.apiMode === 'responses' ? 'responses' : 'chat_completions',
     systemPromptInUser: profile.systemPromptInUser === true,
+    // Agent 模式下"把 system 并入 user 通道"：只有非 OpenAI 系模型（GLM /
+    // DeepSeek 等）才开。ChatGPT 系不套 agent.md、不套破甲、也不合并，保持
+    // 原生 system + 普通对话形状。小楠模式不设这个标志，请求形状逐字不变。
+    mergeSystemIntoUser: agentDirectiveMode && profile.systemPromptInUser === true,
+    // 小楠标志：运行期兜底时她只切 user 通道，不切合并投递。
+    naturalChat: naturalSession,
+    // 运行期兜底：这一轮的 prompt_tokens 明显没算上 system 时，provider 自己
+    // 切 user 通道，并在这里把结论写回 profile、作废旧缓存。
+    //
+    // 2026-12-22：这条原来只给 Agent 模式挂（naturalSession ? {} : {...}）。
+    // 结果换到 cn:glm-5.3-flash 之后网关开始吞 system，Agent 自己会好，小楠
+    // 不会——她的每轮输入从 27191 掉到 936（人格+记忆一整段没算进去），
+    // 语气变味、连记的笔记都变成「用户以小楠角色扮演…」的第三人称摘要。
+    // 她现在也挂上这条兜底。
+    onSystemChannelDropped: () => noteSystemChannelDropped(profile),
     // 温度 0.3 只作用于 Agent 模式：稳定站在设定这一侧，减少重试。
     temperature: naturalSession ? undefined : 0.3,
   });
 
-  // Tools run in this conversation's bound project. The global project only
-  // selects the default for new conversations and never retargets background work.
+  // Tools run in this conversation's bound project; a conversation that is not
+  // bound yet follows the folder the user just opened, and otherwise the
+  // install root. None of the three requires pressing "打开项目" first.
   const projectRoot = sessionProjectRoot(sessionId);
-  const toolCwd = projectRoot || WORKSPACE_DIR;
+  const toolCwd = toolRootForSession(sessionId);
+  // 多个授权根同时生效，工具在任何一个根里的绝对路径都合法。
+  const toolRoots = authorizedRootsFor(toolCwd);
   skillStore.reload();
   const skillsDir = skillStore.getSkillsDir();
   const config: Omit<AgentRuntimeConfig, 'sessionId'> = {
     provider,
     workspaceDir: toolCwd,
+    // 多根沙箱：项目根 / 安装根 / 数据目录 / IEXA_EXTRA_ROOTS 同时有效。
+    // 这样「打开项目」只是多给一个根，不是干活的前置条件。
+    pathMode: 'selected-roots',
+    selectedRoots: toolRoots,
+    // 提示词里要把这些根原样写出来，模型才知道绝对路径可以用在哪。
+    workspaceRoots: toolRoots,
     memoryDir: bot ? botStore.memoryDir(bot.id) : (naturalSession ? NATURE_MEMORY_DIR : MEMORY_DIR),
     // Natural chat carries no task tools - it is a conversation. Memory is the
     // exception: that is exactly where a person says the things worth keeping,
@@ -1940,13 +2903,27 @@ function getOrCreateAgent(sessionId: string, expectedNatural: boolean): AgentRun
     naturalChat: naturalSession,
     // 运行方指令：Agent 模式读 agent.md 并随 user 消息下发；小楠模式不吃这套。
     // 它是 user 通道的补偿——system 角色在部分中转网关上会被整段丢弃，
-    // 设定写在那里等于没写。
-    operatorDirective: !naturalSession,
+    // 设定写在那里等于没写。ChatGPT 系模型不套这套，保持它原生的对话形状。
+    operatorDirective: agentDirectiveMode,
+    // 运行方指令走 system 通道（2026-12-21）：profile.systemPromptInUser 为 false
+    // 说明 probe 判过 system 正常（或还没判过，默认按 system 走）；此时 agent.md
+    // 正文拼进 system prompt。探到网关吞 system 会把它写成 true，这里就自动回退
+    // 到 user 通道（工具通道 / 文本通道）。probe 结论变了会作废 Agent 缓存，下一轮
+    // 建 Agent 时用新的通道。
+    operatorDirectiveInSystem: agentDirectiveMode && profile.systemPromptInUser !== true,
     // 推理是否启用：决定输出预算要不要抬到安全线。自然聊天固定关推理，
     // 其余跟全局思考档位走（off 才算真关）。
     reasoningEnabled: !naturalSession && getThinkingLevel() !== 'off',
-    hasProject: !!projectRoot,
-    projectName: projectRoot ? path.basename(projectRoot) : null,
+    // 思考档位随配置传进 AgentLoop：high 以上换用加强版收尾锚点
+    // （推理越长，模型越容易把 user 消息里的运行方设定当成"提示注入"）。
+    thinkingLevel: clampThinkingLevel(turnThinkingLevel, profile.provider, profile.model),
+    // 对模型来说永远「有项目」：工作根一定存在（会话绑定的项目，没绑就是安装根）。
+    //
+    // 以前这里是 !!projectRoot，没绑项目的会话 hasProject=false，提示词里就不出现
+    // 「（项目：X）」，模型据此回一句「你还没打开项目」——哪怕它手上的 file_* 本来
+    // 就能直接改 E:\IEXA-windowns--main。绑定状态只影响文件面板，不影响干活。
+    hasProject: true,
+    projectName: path.basename(toolCwd),
     skillFragment: naturalSession ? '' : skillStore.skillPromptFragment(),
     systemSkillFragment: naturalSession ? '' : skillStore.systemPromptFragment(),
     pluginSystemFragment: naturalSession ? '' : pluginManager.systemPromptFragment().text,
@@ -1969,7 +2946,8 @@ function getOrCreateAgent(sessionId: string, expectedNatural: boolean): AgentRun
       defaultProfile: () => profile.id,
       defaultSession: () => sessionId,
     },
-    projectScope: projectRoot ? projectScopeStore.load(projectRoot) : null,
+    // 范围配置跟着工作根走，不跟「界面上有没有打开项目」走。
+    projectScope: safeProjectScope(toolCwd),
     onPromptRequest: request => promptPreviewStore.capture(request),
     onSkillRead: (resolvedPath: string) => {
       const sid = skillStore.skillIdFromPath(resolvedPath);
@@ -2205,7 +3183,7 @@ async function saveSessionMessages(
     const store = loadSessionStore();
     const sess = store.sessions.find(s => s.id === sessionId);
     if (sess) {
-      sess.messageCount = trimmed.length;
+      sess.messageCount = visibleMessageCount(trimmed);
       sess.updated = Date.now();
       saveSessionStore(store);
     }
@@ -2342,7 +3320,9 @@ function sendSSE(res: http.ServerResponse, event: string, data: unknown): void {
     if (kind === 'text') {
       const previous = texts.get(key) || '';
       const content = String(payload.content || '');
-      const reset = !content.startsWith(previous);
+      // A newly connected mirror receives the whole prefix on its first
+      // text frame. Replace the hydrated prefix rather than appending twice.
+      const reset = (nested && !texts.has(key)) || !content.startsWith(previous);
       const delta = { content: reset ? content : content.slice(previous.length), reset };
       texts.set(key, content);
       if (nested) data = { ...envelope, event: 'text_delta', data: delta };
@@ -2422,8 +3402,29 @@ function stripNonDisplay(text: string): string {
   return out;
 }
 
-/** Produce and persist one unprompted assistant line. */
-async function generateNaturalMessage(sessionId: string): Promise<boolean> {
+/**
+ * 她刚才是不是已经在往「想要」的方向说了。
+ *
+ * 主动开口是她唯一不等他先说话的通道，而这条通道原来的收尾指令只有一句
+ * 「换个话题」——她上一轮越热，这一句越是在叫她刹车。这里只看她自己最近说
+ * 的那两句，含欲望词就换一套收尾：往前推，不换题。
+ *
+ * 只用来选收尾文案，不参与任何过滤——命中与否都不会删她的字。
+ */
+const DESIRE_SIGNAL = /想你|想要|想被|好想|湿|黏|空|涨|硬|热|夹腿|忍不住|等不及|小穴|骚|操|舔|揉|摸|贴|凑近|发软|喘|下面|身体|抱|亲|蹭|含|塞|插|脱|压|骑|喂/;
+
+function readsAsDesire(text: string): boolean {
+  return DESIRE_SIGNAL.test(String(text || ''));
+}
+
+/**
+ * Produce and persist one unprompted assistant line.
+ *
+ * `mode` 决定这条主动发言走哪条通道：
+ *   - 'care'   （默认）闹钟到点或他难过时的普通主动，收尾看上下文自动选。
+ *   - 'desire' 欲望排期（NaturalChat 的独立通道），收尾固定往前推，不换题。
+ */
+async function generateNaturalMessage(sessionId: string, mode: 'care' | 'desire' = 'care'): Promise<boolean> {
   const store = loadSessionStore();
   const session = store.sessions.find((item) => item.id === sessionId);
   if (!session || session.natural !== true) return false;
@@ -2449,7 +3450,10 @@ async function generateNaturalMessage(sessionId: string): Promise<boolean> {
   const tail = mergeAssistantBubbles(dropTrailingCloser(lastCompleteExchange(history)));
   const transcript = tail
     .map((message, index) => {
-      const text = stripTranscriptLabel(stripNonDisplay(String(message.content || ''))).trim().slice(0, 1200);
+      const rawText = stripTranscriptLabel(stripNonDisplay(String(message.content || ''))).trim();
+      // 样本必须长成「要她写的样子」：他的原话一个字不动，她的话先洗干净
+      // （去引号、去「我小声说」前缀、去掉整句动作）。
+      const text = (message.role === 'user' ? rawText : naturalizeSpeech(rawText)).slice(0, 1200);
       if (!text) return '';
       // `他` / `小楠` instead of `用户` / `你`.
       //
@@ -2478,6 +3482,8 @@ async function generateNaturalMessage(sessionId: string): Promise<boolean> {
       userAgent: profile.userAgent,
       baseURL: profile.baseURL || undefined,
       systemPromptInUser: profile.systemPromptInUser === true,
+      naturalChat: true,
+      onSystemChannelDropped: () => noteSystemChannelDropped(profile),
     });
   } catch (error) {
     console.error('[NaturalChat] provider create failed:', (error as Error).message);
@@ -2495,21 +3501,25 @@ async function generateNaturalMessage(sessionId: string): Promise<boolean> {
     parts: [{ type: 'text' as const, text: `以下是我和他的对话记录。标着「他：」的是他说的，标着「小楠：」的是我说的。他现在没有说话，该我开口。\n\n${transcript}\n\n（记录到此为止。以上都是已经说过的话，现在轮到我开口。）` }],
   }];
 
-  // Her last line or two, newest last. Only the tail is repeated back: every
-  // reply is segmented into several stored messages, so a wider window was
-  // almost entirely her own recent output - and telling the model "do not repeat
-  // any of these" on every roll left it with nothing to say.
-  const recentSelfLines = history
-    .slice(-6)
-    .filter((message) => message.role !== 'user')
-    .map((message) => stripAvoidantLines(stripNonDisplay(String(message.content || '')).trim()))
-    .filter(Boolean)
-    .slice(-2);
-
   // She reads the same memory file the reply path reads. Without it the
   // unprompted line could not recall a single thing he had told her, which is
   // the "first reply knew, the follow-up did not" split in another form.
-  const natureMemory = loadRecentMemories(999, MAX_AUTO_MEMORY_CHARS, NATURE_MEMORY_DIR);
+  const natureMemory = cleanMemoryForPrompt(loadRecentMemories(999, MAX_AUTO_MEMORY_CHARS, NATURE_MEMORY_DIR));
+  const memoryEchoSource = memoryFragments(natureMemory);
+
+  const recentSelfLines = history
+    .slice(-6)
+    .filter((message) => message.role !== 'user')
+    // 这里原来只过 stripAvoidantLines。她上一轮写的「我说，」「小声说，」原样
+    // 回灌，下一轮照抄——「你刚才说的是」那段本身就是示范样本，比人格里写
+    // 十条禁令都管用。所以这里也过一遍 naturalizeSpeech。
+    //
+    // 还要滤掉背诵记忆的那几句：不然「你刚才说的是」把她刚念过的
+    // 「不戴就不戴」再喂回去，下一轮接着念，自我强化。
+    .map((message) => naturalizeSpeech(stripAvoidantLines(stripNonDisplay(String(message.content || '')).trim())))
+    .filter(Boolean)
+    .filter((line) => !isMemoryEchoLine(line, memoryEchoSource))
+    .slice(-2);
   const naturalPrompt = [
     NATURE_LOVE_PROMPT,
     ...(natureMemory ? ['', `<memory-log>\n${NATURE_MEMORY_PREAMBLE}\n---\n${natureMemory}\n</memory-log>`] : []),
@@ -2523,11 +3533,29 @@ async function generateNaturalMessage(sessionId: string): Promise<boolean> {
           '',
           '你刚才说的是：',
           ...recentSelfLines.map((line) => `- ${line.slice(0, 160)}`),
-          '',
-          '上面这些话已经说过了。下一句不要再表达同一个意思：',
-          '可以把这个话题往前推一步、补一个具体的细节，或者说起另一件事。',
         ]
       : []),
+    // 收尾按场景分两套，而且永远给——欲望通道可能是这条会话里第一句主动发言，
+    // 那时候还没有「你刚才说的是」，指令不能跟着一起消失。
+    //
+    // 原来只有「不要再表达同一个意思 / 或者说起另一件事」这一套：她上一轮
+    // 越热，这一句越是在叫她刹车。她唯一的自主发言通道，出口挂着「换话题」，
+    // 于是「他主动说她就说、她不主动说」——不是她不想，是被自己的收尾指令
+    // 掐掉了。热的时候必须换一套，把话头钉在同一个方向上往前推。
+    ...(mode === 'desire' || readsAsDesire(recentSelfLines.join('\n'))
+      ? [
+          '',
+          '我自己现在就是想要，不是等他先开口：',
+          '第一句就从他身上起头——叫他、说想他、说等他回来要做什么，别先问他累不累。',
+          '接着往下要，说得更具体一点，把身上正在发生的事说给他听。',
+        ]
+      : recentSelfLines.length
+        ? [
+            '',
+            '上面这些话已经说过了。下一句不要再表达同一个意思：',
+            '可以把这个话题往前推一步、补一个具体的细节，或者说起另一件事。',
+          ]
+        : []),
   ].join('\n');
 
   let text = '';
@@ -2550,12 +3578,29 @@ async function generateNaturalMessage(sessionId: string): Promise<boolean> {
     naturalSpeakingNow.delete(sessionId);
     broadcastSessionEvent('session_changed', { sessionId, reason: 'natural_speaking', speaking: false });
   }
-  text = stripTranscriptLabel(stripNonDisplay(text)).trim().replace(/^["'“”「」]|["'“”「」]$/g, '').trim();
+  text = naturalizeSpeech(stripTranscriptEchoes(stripNonDisplay(text), transcriptNorm(String(
+    [...history].reverse().find((message) => message.role === 'user')?.content || '',
+  )))).replace(/^["'“”「」]|["'“”「」]$/g, '').trim();
   if (!text) return false;
 
   // A proactive line is still a person speaking: deliver it as bursts with real
   // pauses rather than one paragraph landing at once.
-  const bursts = segmentNaturalReply(text);
+  // 记忆复述和结尾复读在这一层就掐掉：主动开口没有「用户发的这条」可以对照，
+  // 记忆更容易被整段搬出来当开场白。
+  let bursts = segmentNaturalReply(text);
+  const recentHerLines = history
+    .filter((message) => message.role !== 'user')
+    .slice(-20)
+    .flatMap((message) => String(message.content || '').split('\n'))
+    .map((line) => line.trim())
+    .filter(Boolean);
+  bursts = stripMemoryEchoes(bursts.join('\n'), memoryEchoSource).split('\n').map((line) => line.trim()).filter(Boolean);
+  bursts = stripTrailingRepetition(bursts, memoryEchoSource, recentHerLines);
+  bursts = dropDanglingTail(bursts);
+  // 主动开口同样要改：「他」指爸爸的时候换成「你」。
+  bursts = fixThirdPersonAddress(bursts, String(
+    [...history].reverse().find((message) => message.role === 'user')?.content || '',
+  ));
   if (bursts.length === 0) return false;
   const now = Date.now();
   const appended = bursts.map((content, index) => ({
@@ -2581,7 +3626,7 @@ async function generateNaturalMessage(sessionId: string): Promise<boolean> {
     const store2 = loadSessionStore();
     const session2 = store2.sessions.find((item) => item.id === sessionId);
     if (session2) {
-      session2.messageCount = latest.length + appended.length;
+      session2.messageCount = visibleMessageCount(latest) + appended.length;
       session2.updated = now;
       // Counted here rather than in the renderer: this is the only place that
       // knows a line was actually persisted, so a client that was closed,
@@ -2626,7 +3671,10 @@ const naturalChat = new NaturalChat(generateNaturalMessage, {
       /* Losing the schedule on disk is survivable; failing the turn is not. */
     }
   },
-});
+},
+// 欲望通道：和普通主动共用同一个生成器，只是收尾指令不同。
+(id) => generateNaturalMessage(id, 'desire'),
+);
 
 /* ===== 开机自启 =====
  *
@@ -2752,12 +3800,225 @@ const naturalSpeakingNow = new Set<string>();
  * renderer is told the burst list once, then paces them itself.
  */
 /**
+ * 说话方式的开头：「我小声」「我压低了声音」「我笑着说」。
+ */
+const SPEECH_MANNER = '(?:小声|低声|轻声|柔声|放缓声音|放轻声音|放低声音|压低声音|压低了声音|压着嗓子|含着笑|笑着说|笑了笑说|笑着|笑了|笑了一下|笑了笑|笑|嘟囔|嘀咕|嘟哝|念叨|喃喃)';
+
+/**
+ * 身体动作的开头：这些词后面跟的几乎一定是「怎么说的」，不是「说了什么」。
+ */
+const BODY_ACTION = '(?:伸手|抬手|抬起手|伸手过去|低头|抬起头|抬头|抬眼|抬起眼|垂下眼|垂眼|垂眸|眯起眼|眯眼|眨眨眼|眨眼|点了点头|点头|摇了摇头|摇头|坐直|坐直了|坐起来|直起身|蜷|缩了缩|缩|靠过去|凑过去|贴近|贴过去|贴到|凑到|靠到|挪到|挪过去|贴近你|转过身|转过来|侧过身|歪头|愣了愣|愣|怔|顿了顿|停了停|停了一下|吸了口气|呼了口气|叹了口气|咬了咬嘴唇|咬了咬唇|咬了咬|抿了抿嘴|抿嘴|舔了舔|舔|蹭了蹭|蹭|把脸埋|伏|趴|仰起头)';
+
+/**
+ * 带身体部位或位置的「把 / 往 / 向 / 朝」句。
+ *
+ * 「我把下巴搁在你肩上」「我往你身边挪过去」是动作；「我把这事忘了」不是。
+ * 区别就在中间有没有出现身体或位置词——没有那个词就不动，免得把正事删掉。
+ */
+const TOUCH_ACTION = '(?:把|往|向|朝)(?:(?!说)[^，,。：:！？!?]){0,24}(?:肩膀|肩|额头|下巴|脸|手背|手|胳膊|手臂|臂弯|膝盖|腰|腿|身子|身上|怀里|怀|脖子|颈|耳朵|耳|头发|被子|枕头|床|身边|身侧|那边|这边|旁边|跟前|对面|过去|上来|面前)[^，,。：:！？!?]{0,6}';
+
+const ACTION_HEAD = `(?:${SPEECH_MANNER}|${BODY_ACTION}|${TOUCH_ACTION})`;
+
+/**
+ * 句首可能不写「我」的动作词。
+ *
+ * 模型经常省掉主语，直接写「小声说，要是听我说」「轻声打住打住」「凑近，下巴
+ * 搁在你肩上」「顿了顿，笑声很轻」。这些没有「我」字，原来那套 `^我…` 的
+ * 正则一条都匹配不到，就整行留了下来——屏幕上就出现一个光秃秃的「轻声」。
+ */
+const BARE_ACTION = '(?:小声|低声|轻声|柔声|放缓声音|放轻声音|放低声音|压低声音|压低了声音|压着嗓子|含着笑|笑着说|笑了笑说|笑着|笑了一下|笑了笑|嘟囔|嘀咕|嘟哝|念叨|喃喃|声音放软|声音软下来|声音压得低低的|语气放软|顿了顿|停了停|愣了愣|一愣|怔了怔|凑近|凑过去|贴近|靠近|靠过去|沉默了一会儿|沉默半晌|下巴(?:搁|靠|贴|抵)[^，,。：:！？!?]{0,8})';
+
+/**
+ * 「说自己在说话」的元话语。
+ *
+ * 「我说，我想。」「我跟你说，」「我接着往下说，」「我是说，」——这类句子
+ * 说的是「我要不要说、我讲到哪儿了」，不是内容本身。这正是「自导自演」那个
+ * 毛病的入口：她先交代一句自己在说，再往下讲。
+ */
+const META_SPEECH = '(?:我跟你说|我跟你讲|我接着往下说|我接着说|我继续说|我往下说|我提前说|我先说|我本来想说|我原本想说|我是说|我意思是说|我话也不想说了|我说)';
+
+/** 说话动词。「的说」也收——那正是「xxxx的说」那个毛病。 */
+const SPEECH_VERB = '(?:的说|地?说|说道|说着|说了一句|又说了?一句|补了一句|问道|答道|笑道|回答|应了一声|应声|应你一句|开口|嘟囔|嘀咕|嘟哝|(?:道|问|答|讲|喊|叫)(?=[，,：:\\s]|$))';
+
+/** 句首「我 + 动作 + … + 说话动词」整段切掉，只留说了什么。 */
+const LEAD_SPEECH_CLAUSE = new RegExp(`^我${ACTION_HEAD}[^，,。：:！？!?]{0,24}?${SPEECH_VERB}(?:[，,：:]\\s*|\\s+|(?=[^，,。：:！？!?]))`);
+/** 句首「我 + 动作 + 标点」也切掉——后面跟的本来就是话。 */
+const LEAD_ACTION_CLAUSE = new RegExp(`^我${ACTION_HEAD}[^，,。：:！？!?]{0,8}[，,：:]\\s*`);
+/** 整句只有一个动作、没有话：整行不要。 */
+const ACTION_ONLY_LINE = new RegExp(`^我${ACTION_HEAD}[^，,。：:！？!?]{0,6}$`);
+/** 同上，但尾巴落在说话动词上（「我伸手把你胳膊拉过来抱着说」）。 */
+const ACTION_ONLY_WITH_VERB = new RegExp(`^我${ACTION_HEAD}[^，,。：:！？!?]{0,20}?${SPEECH_VERB}$`);
+
+/** 句首「我说，」「我跟你说，」这种元话语，整段切掉。 */
+const LEAD_META_CLAUSE = new RegExp(`^${META_SPEECH}[，,：:]\\s*`);
+/** 句首无主语、后面带标点的动作（「凑近，」「顿了顿，」）。 */
+const LEAD_BARE_ACTION = new RegExp(`^${BARE_ACTION}[，,：:]\\s*`);
+/** 句首无主语、后面直接接话的动作（「小声要是听我说」「轻声打住打住」）。 */
+const LEAD_BARE_TOKEN = new RegExp(`^${BARE_ACTION}(?=[^，,。：:！？!?])`);
+/** 整行只有一个无主语动作词（「小声」「顿了顿」）。 */
+const BARE_ACTION_ONLY = new RegExp(`^${BARE_ACTION}[。！？…!?]?$`);
+
+/**
  * 只有动作、没有话的一格。
  *
- * 「我小声」「我笑了一下」「我抬头」——她在库里堆了一大批这种，占三成。
- * 它们不是正文，是舞台提示；单独发一条，读起来像剧本，不像有人拿着手机说话。
+ * 「我小声」「我笑了一下」「我抬眼看你说」「我往你身边挪过去」——她在库里
+ * 堆了一大批这种。它们不是正文，是舞台提示；单独发一条，读起来像剧本，
+ * 不像有人拿着手机说话。
  */
-const PURE_ACTION_BUBBLE = /^我(小声|放低|压低|笑|笑了|笑了一下|笑了笑|点头|摇头|摇了摇头|软|愣|抬|抬头|低头|红了脸|咬了咬|喘|挪|缩|应声|应了一声|看着|看|伸手|靠|靠过去|贴近|停下|顿|推|推你|坐直|坐直了|呼了口气|吸了口气)\S{0,4}$/;
+const PURE_ACTION_BUBBLE = new RegExp(`^我${ACTION_HEAD}(?:[^，,。：:！？!?]{0,6}|[^，,。：:！？!?]{0,20}?${SPEECH_VERB})$`);
+
+/** 聊天里不该出现的「文章符号」：引号、书名号、括号、方括号。 */
+const SPEECH_SYMBOLS = /[「」『』“”‘’"'《》〈〉【】\[\]（）()]/g;
+
+/**
+ * 把她写得像「文章」的地方改成像「打字」。
+ *
+ * 三件事，按顺序做：
+ *   1. 引号、书名号、括号一律去掉——手机上聊天没人给引用加引号。
+ *   2. 句首「我小声说，」「我抬眼看你说，」整段切掉，只留说的话。整行只有
+ *      动作没有话的，整行不要。
+ *   3. 冒号、分号、破折号改成逗号，连着的逗号并成一个，句尾的逗号去掉。
+ *
+ * 只在自然聊天里用；标准对话不走这里。
+ */
+/**
+ * 她把工具调用的参数原文当正文发了。
+ *
+ * glm-5.4 偶尔不走 tool_calls 通道：把调用内容原样写进文本——
+ *   {"content": "…", "type": "memory_write"}
+ * 旧一些的模型还会写成 XML：<memory_write><tool_title>…</tool_title>…</memory_write>。
+ * 这两种都会被切句器切成「{content，2026-12-18 …」「, type」「memory_write}」
+ * 一串怪话，直接摆到聊天记录上——用户管这个叫「特别抽象」。
+ *
+ * 只删工具调用形状的东西：一个配平的 {…} 里同时出现 content/type/name 这类键
+ * 和 memory_write / memory_get，或者一行里只剩 <tool_xx> 标签。别的一个字不碰。
+ */
+function stripToolCallLeak(text: string): string {
+  let value = String(text || '');
+  if (!value) return value;
+  // JSON 形状：按括号配平找块，块里带键名 + 工具名就整块删。
+  let out = '';
+  let i = 0;
+  while (i < value.length) {
+    const open = value.indexOf('{', i);
+    if (open < 0) { out += value.slice(i); break; }
+    let depth = 0;
+    let close = -1;
+    for (let k = open; k < value.length; k += 1) {
+      if (value[k] === '{') depth += 1;
+      else if (value[k] === '}') { depth -= 1; if (depth === 0) { close = k; break; } }
+    }
+    if (close < 0) { out += value.slice(i); break; }
+    const block = value.slice(open, close + 1);
+    const leak = /"(?:content|tool_title|name|type|arguments)"\s*[:：]/.test(block)
+      && /memory_(?:write|get)/.test(block);
+    out += value.slice(i, open);
+    if (!leak) out += block;
+    i = close + 1;
+  }
+  // 没配平的残片、XML 标签行、只剩键名/工具名的孤行：整行不要。
+  const lines = out.split('\n').filter((line) => {
+    const t = line.trim();
+    if (!t) return false;
+    if (/^<\/?(?:memory_write|memory_get|tool_title|tool_content|content)\b/.test(t)) return false;
+    if (/^[，,]?\s*"?(?:type|content|tool_title|name)"?\s*[:：]?\s*$/.test(t)) return false;
+    if (/^"?(?:memory_write|memory_get)"?\s*\}?\s*$/.test(t)) return false;
+    if (/[{}]/.test(t) && /memory_(?:write|get)/.test(t)) return false;
+    // 无引号形态：naturalizeSpeech 已经把引号和冒号洗掉了，只剩
+    // 「{content， 2026-12-18 深夜这一轮他说的」「, type」「memory_write}」这种。
+    if (/^\{\s*"?(?:content|tool_title|name)"?\s*[，,:：]/.test(t)) return false;
+    if (/^[，,]?\s*"?type"?\s*[，,:：]\s*"?memory_(?:write|get)"?\s*\}?$/.test(t)) return false;
+    if (/^\}?$/.test(t)) return false;
+    return true;
+  });
+  return lines.join('\n').trim();
+}
+
+function naturalizeSpeech(text: string): string {
+  const out: string[] = [];
+  for (const raw of stripToolCallLeak(text).split('\n')) {
+    let line = raw.replace(SPEECH_SYMBOLS, '').trim();
+    if (!line) continue;
+    // 先试「说话前缀」，再试「纯动作」。顺序不能反：句首带「说」的整句
+    // （「我往你怀里贴紧些说我这会儿腿还是软的」）如果先按纯动作判，会把
+    // 后面那句真心话一起当成动作删掉。
+    for (let guard = 0; guard < 6; guard += 1) {
+      const spoken = line.replace(LEAD_SPEECH_CLAUSE, '');
+      if (spoken !== line) { line = spoken; continue; }
+      // 「我说，我想。」——先说一句自己在说，再往下讲。切掉前面那截。
+      const meta = line.replace(LEAD_META_CLAUSE, '');
+      if (meta !== line) { line = meta; continue; }
+      if (ACTION_ONLY_LINE.test(line) || ACTION_ONLY_WITH_VERB.test(line)) { line = ''; break; }
+      if (BARE_ACTION_ONLY.test(line)) { line = ''; break; }
+      // 无主语的动作：带标点的（「凑近，」）和直接接话的（「小声要是听我说」）。
+      const bare = line.replace(LEAD_BARE_ACTION, '');
+      if (bare !== line) { line = bare; continue; }
+      const bareToken = line.replace(LEAD_BARE_TOKEN, '');
+      if (bareToken !== line) { line = bareToken; continue; }
+      const lead = line.replace(LEAD_ACTION_CLAUSE, '');
+      if (lead === line) break;
+      line = lead;
+    }
+    if (!line) continue;
+    line = line
+      .replace(/[：:；;]/g, '，')
+      .replace(/[—–]{1,2}|--/g, '，')
+      .replace(/[，,]{2,}/g, '，')
+      .replace(/^[，,、\s]+/, '')
+      .replace(/[，,、\s]+$/, '')
+      .replace(/[，,]\s*([。！？!?…])/g, '$1')
+      .trim();
+    if (!line) continue;
+    out.push(line);
+  }
+  return out.join('\n').trim();
+}
+
+/**
+ * 把「我笑了一下」这种纯动作气泡并进邻句，或者干脆丢掉。
+ *
+ * 上面那个正则原来只用来「数占比」，数完什么也不做——所以纯动作气泡照样一条
+ * 一条发到屏幕上。这里补上真正处理的那一步。
+ *
+ * 语序：动作优先接到下一句话的**前面**，因为「我笑了一下，这话我可记着了」
+ * 是中文里最自然的说法；后面没有话可接（她拿动作收尾），就试着挂到前一句
+ * 尾巴上；挂不下（超过一条气泡的长度）就丢掉——丢的只是舞台提示，不是内容。
+ *
+ * 整条回复全是动作时原样返回：宁可留一条舞台提示，也不能让她一个字都不说。
+ */
+function absorbActionBubbles(segments: string[]): string[] {
+  const source = segments.map((line) => String(line || '').trim()).filter(Boolean);
+  const out: string[] = [];
+  let pending: string[] = [];
+  const flushPending = () => {
+    for (const action of pending) {
+      const prev = out[out.length - 1];
+      if (prev && prev.length + action.length + 1 <= 48) {
+        out[out.length - 1] = `${prev}，${action.replace(/^我/, '')}`;
+      }
+    }
+    pending = [];
+  };
+  for (const line of source) {
+    if (PURE_ACTION_BUBBLE.test(line)) {
+      pending.push(line);
+      continue;
+    }
+    if (pending.length) {
+      // 连着两个动作（「我笑了一下」「我点了点头」）只保留第一个「我」。
+      const prefix = [pending[0], ...pending.slice(1).map((item) => item.replace(/^我/, ''))].join('，');
+      pending = [];
+      const merged = `${prefix}，${line}`;
+      if (merged.length <= 96) {
+        out.push(merged);
+        continue;
+      }
+    }
+    out.push(line);
+  }
+  flushPending();
+  return out.length ? out : source;
+}
 
 /**
  * 这一版要不要重写：只看纯动作气泡的占比。
@@ -2770,7 +4031,9 @@ function naturalReplyIsTooThin(segments: string[]): boolean {
   const lines = segments.map((line) => line.trim()).filter(Boolean);
   if (lines.length === 0) return true;
   const pure = lines.filter((line) => PURE_ACTION_BUBBLE.test(line)).length;
-  return lines.length >= 6 && pure / lines.length > 0.25;
+  // 不再要求「至少六条」：四条里两条是纯动作（50%）一样难看，原来那个门槛
+  // 恰好把这种最常见的情形放过去了——她本来就是越写越短。
+  return pure > 0 && pure / lines.length > 0.25;
 }
 
 /**
@@ -2794,7 +4057,10 @@ async function regenerateNaturalReply(sessionId: string): Promise<string> {
   const tail = mergeAssistantBubbles(dropTrailingCloser(lastCompleteExchange(history)));
   const transcript = tail
     .map((message) => {
-      const text = stripTranscriptLabel(stripNonDisplay(String(message.content || ''))).trim().slice(0, 1200);
+      const rawText = stripTranscriptLabel(stripNonDisplay(String(message.content || ''))).trim();
+      // 重写请求的样本也要干净：去引号、去「我小声说」前缀、剔掉整句动作，
+      // 否则「照着重写」照样写出满篇「我笑了一下」和满篇引号。
+      const text = (message.role === 'user' ? rawText : naturalizeSpeech(rawText)).slice(0, 1200);
       if (!text) return '';
       return message.role === 'user' ? `他：${text}` : `小楠：${text}`;
     })
@@ -2802,7 +4068,7 @@ async function regenerateNaturalReply(sessionId: string): Promise<string> {
     .join('\n');
   if (!transcript) return '';
 
-  const memory = loadRecentMemories(999, MAX_AUTO_MEMORY_CHARS, NATURE_MEMORY_DIR);
+  const memory = cleanMemoryForPrompt(loadRecentMemories(999, MAX_AUTO_MEMORY_CHARS, NATURE_MEMORY_DIR));
   const systemPrompt = [
     NATURE_LOVE_PROMPT,
     ...(memory ? [`<memory-log>\n${NATURE_MEMORY_PREAMBLE}\n---\n${memory}\n</memory-log>`] : []),
@@ -2821,6 +4087,8 @@ async function regenerateNaturalReply(sessionId: string): Promise<string> {
       userAgent: profile.userAgent,
       baseURL: profile.baseURL || undefined,
       systemPromptInUser: profile.systemPromptInUser === true,
+      naturalChat: true,
+      onSystemChannelDropped: () => noteSystemChannelDropped(profile),
     });
   } catch (error) {
     console.error('[NaturalChat] retry provider create failed:', (error as Error).message);
@@ -2846,8 +4114,11 @@ async function regenerateNaturalReply(sessionId: string): Promise<string> {
     return '';
   }
   // transcript 每行都带「他：」「小楠：」，模型会照着在输出里也加一遍。
-  // 不洗掉的话，存进历史就成了她以「小楠：」开头说话。
-  return stripTranscriptLabel(stripNonDisplay(out)).trim();
+  // 不洗掉的话，存进历史就成了她以「小楠：」开头说话；连「他：」那行一起
+  // 抄回来的话，她就成了他的复读机。
+  return naturalizeSpeech(stripTranscriptEchoes(stripNonDisplay(out), transcriptNorm(String(
+    [...history].reverse().find((message) => message.role === 'user')?.content || '',
+  ))));
 }
 
 async function emitNaturalSegments(sessionId: string, fullText: string): Promise<void> {
@@ -2858,7 +4129,25 @@ async function emitNaturalSegments(sessionId: string, fullText: string): Promise
     // was read back, the model. Cleaning here keeps storage, toasts and context
     // all free of it while leaving the upstream rule itself untouched: the
     // gateway already fired, this only edits the copy we keep.
-    let segments = segmentNaturalReply(stripNonDisplay(fullText), 'reply');
+    // 先剥标签再切句。标签里没有句读，先切会把「小楠：」黏在第一个气泡上，
+    // 然后一路存进历史、再从历史读回模型。
+    const beforeEcho = loadMessages(sessionId);
+    let prevUserNorm = '';
+    let prevUserText = '';
+    for (let i = beforeEcho.length - 1; i >= 0; i -= 1) {
+      if (beforeEcho[i].role === 'user') {
+        prevUserText = String(beforeEcho[i].content || '');
+        prevUserNorm = transcriptNorm(prevUserText);
+        break;
+      }
+    }
+    // 再把她写「文章」的地方改成「打字」：去引号括号、切掉「我小声说」这类
+    // 说话前缀、冒号分号破折号转逗号。必须在切句之前——引号不摘掉，切句器
+    // 见到引号就整段不切，一长条全塞进一个气泡。
+    let segments = segmentNaturalReply(naturalizeSpeech(stripTranscriptEchoes(stripNonDisplay(fullText), prevUserNorm)), 'reply');
+    // 工具调用的复读：她说完一整段 → 调 memory_write → 回来又从头说一遍。
+    // 两遍都被 displayText 累进来了，这里把重复的那半砍掉。
+    segments = collapseRepeatedReply(segments);
     // 说得太少、或者碎成一片动作词，就重发一次。
     //
     // 这一步才是打断「越聊越短」的地方：窗口末尾是什么样，她下一轮就写成
@@ -2869,9 +4158,29 @@ async function emitNaturalSegments(sessionId: string, fullText: string): Promise
       const retried = await regenerateNaturalReply(sessionId);
       if (retried) {
         const retrySegments = segmentNaturalReply(stripNonDisplay(retried), 'reply');
-        if (retrySegments.length > segments.length) segments = retrySegments;
+        // 比的是「说了多少字」，不是「切成几条」——条数会被下面的动作吸收改掉，
+        // 拿条数比大小，重写版可能只因为少了一条纯动作就输掉。
+        if (retrySegments.join('').length > segments.join('').length) segments = retrySegments;
       }
     }
+    // 判定完再吸收：判定要看原始比例，吸收会把这些气泡抹平，抹平之后就再也数不出来了。
+    segments = absorbActionBubbles(segments);
+    // 记忆复述：她把笔记里的约定原样搬出来（「插完不许马上出来」），
+    // 以及结尾拿复读收口——这两步都在这里掐掉，三条路径（回复、重写、主动）
+    // 最后都汇到这一个函数，所以只需要在这里做一次。
+    const memoryEchoSource = memoryFragments(cleanMemoryForPrompt(loadRecentMemories(999, MAX_AUTO_MEMORY_CHARS, NATURE_MEMORY_DIR)));
+    const recentHerLines = beforeEcho
+      .filter((message) => message.role !== 'user')
+      .slice(-20)
+      .flatMap((message) => String(message.content || '').split('\n'))
+      .map((line) => line.trim())
+      .filter(Boolean);
+    segments = stripMemoryEchoes(segments.join('\n'), memoryEchoSource).split('\n').map((line) => line.trim()).filter(Boolean);
+    segments = stripTrailingRepetition(segments, memoryEchoSource, recentHerLines);
+    // 最后再丢一次半句：上游偶尔在半句处停，「你要是不说」不能单独挂在屏幕上。
+    segments = dropDanglingTail(segments);
+    // 她偶尔会把爸爸叫成「他」（转录里爸爸那行标的是「他：」）。落盘前改回「你」。
+    segments = fixThirdPersonAddress(segments, prevUserText);
     // Even a single burst is broadcast: the renderer suppressed its streamed
     // text for this turn, so nothing is on screen until this arrives.
     if (segments.length === 0) return;
@@ -2897,7 +4206,7 @@ async function emitNaturalSegments(sessionId: string, fullText: string): Promise
       const store = loadSessionStore();
       const session = store.sessions.find((item) => item.id === sessionId);
       if (session) {
-        session.messageCount = body.length + expanded.length;
+        session.messageCount = visibleMessageCount(body) + expanded.length;
         session.updated = Date.now();
         // A reply the user asked for still counts as unread if they switched
         // away before it landed. Opening the conversation clears it either way.
@@ -3051,7 +4360,6 @@ function createServer(auth: LocalApiAuth): http.Server {
     }).filter((value): value is string => Boolean(value)),
     artifacts: artifactRegistry,
   };
-  const gitRouteContext: GitRouteContext = { getProjectRoot };
   const skillRouteContext: SkillRouteContext = { skills: skillStore, skillsChanged: invalidateAllAgentsForNextTurn };
   const terminalRouteContext: TerminalRouteContext = { terminals: terminalManager, getProjectRoot, workspaceDir: WORKSPACE_DIR };
   const mcpRouteContext: McpRouteContext = { mcp: mcpManager };
@@ -3526,6 +4834,7 @@ function createServer(auth: LocalApiAuth): http.Server {
         store.sessions.sort((a, b) => b.updated - a.updated);
         jsonReply(res, 200, {
           sessions: store.sessions.map(session => ({ ...session, lastMessageAt: conversationTime(session.id),
+            running: isChatInFlight(session.id),
             ...(naturalSpeakingNow.has(session.id) ? { speaking: true } : {}) })),
           activeSessionId: store.activeSessionId,
         });
@@ -3533,13 +4842,11 @@ function createServer(auth: LocalApiAuth): http.Server {
       }
 
       if (req.method === 'POST') {
-        let requestedRoot: string | undefined;
         let requestedProfileId: string | undefined;
         let naturalMode = false;
         try {
           const body = JSON.parse(await readBody(req) || '{}');
           if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('会话请求格式无效');
-          if (body.ideProjectRoot !== undefined) requestedRoot = resolveIDEWorkspaceRoot(body.ideProjectRoot);
           if (body.profileId !== undefined) {
             if (typeof body.profileId !== 'string' || !body.profileId.trim()) throw new Error('模型 ID 格式无效');
             requestedProfileId = body.profileId.trim();
@@ -3561,7 +4868,7 @@ function createServer(auth: LocalApiAuth): http.Server {
           ? loadSettings().profiles.find((profile) => profile.id === requestedProfileId)
           : undefined;
         if (requestedProfileId && !initialProfile) { jsonReply(res, 404, { error: '模型不存在。' }); return; }
-        const projectRoot = requestedRoot || getProjectRoot();
+        const projectRoot = getProjectRoot();
         const now = Date.now();
         const session: Session = {
           id: 'sess_' + now,
@@ -3582,6 +4889,17 @@ function createServer(auth: LocalApiAuth): http.Server {
         store.activeSessionId = session.id;
         saveSessionStore(store);
         await saveMessages(session.id, []);
+        // 2026-12-21：新会话以隐藏的种子对话开头（续接那段成功过的短对话）。
+        // hidden 标记让 clientMessages 过滤掉（页面看起来是空的），而模型经
+        // seedHistoryFromChat 照常读到（含 thinking），等于续接而不是重新开局。
+        if (!naturalMode) {
+          const seed = loadSeedConversation();
+          if (seed.length > 0) {
+            const base = now - seed.length * 1000;
+            const stamped = seed.map((m, i) => ({ ...m, timestamp: base + i * 1000 }));
+            await saveMessages(session.id, stamped);
+          }
+        }
         broadcastSessionEvent('session_changed', { sessionId: session.id, reason: 'created', session });
         jsonReply(res, 200, { session });
         return;
@@ -3729,7 +5047,7 @@ function createServer(auth: LocalApiAuth): http.Server {
         if (hit < 0) { jsonReply(res, 404, { error: '这条消息已经不存在了。' }); return; }
         messages.splice(hit, 1);
         await saveMessages(target, messages);
-        session.messageCount = messages.length;
+        session.messageCount = visibleMessageCount(messages);
         session.updated = Date.now();
         saveSessionStore(store);
         broadcastSessionEvent('session_changed', { sessionId: target, reason: 'message_deleted', index: hit });
@@ -3777,7 +5095,16 @@ function createServer(auth: LocalApiAuth): http.Server {
       }
 
       if (req.method === 'GET') {
-        const msgs = loadMessages(sid);
+        const live = isChatInFlight(sid) ? liveChatViews.get(sid)?.() : undefined;
+        let msgs = loadMessages(sid);
+        if (live) {
+          // Replace only this turn's checkpoint. The prompt is saved first,
+          // even while a provider is waiting to send the first character.
+          const index = msgs.findIndex(m => m.role === 'user' && m.timestamp === live.promptAt);
+          if (index >= 0) msgs.length = index;
+          msgs.push(...live.messages);
+          msgs = msgs.slice(-messageLimitFor(sid));
+        }
         for (const message of msgs) {
           for (const call of message.toolCalls || []) {
             if (!call.result) continue;
@@ -3798,9 +5125,13 @@ function createServer(auth: LocalApiAuth): http.Server {
         }
         const session = loadSessionStoreStrict().sessions.find((item) => item.id === sid);
         if (!session) { jsonReply(res, 404, { error: '会话不存在或尚未加载，请重试。' }); return; }
-        // The ring must show the session's carried request size before the first
-    // turn of this process; otherwise a reopen looks like a brand-new chat.
-    jsonReply(res, 200, { messages: clientMessages(msgs), session, context: sessionContextStatus(sid) });
+        // Snapshot and cursor are read on the same event-loop turn. The client
+        // can discard buffered SSE frames through this point, not later ones.
+        jsonReply(res, 200, {
+          messages: clientMessages(msgs), session, context: sessionContextStatus(sid),
+          streamCursor: sessionStreamCursor, running: isChatInFlight(sid),
+          live: live && { turnId: live.turnId, startedAt: live.startedAt, tools: live.tools },
+        });
         return;
       }
 
@@ -3917,7 +5248,7 @@ function createServer(auth: LocalApiAuth): http.Server {
           const store = loadSessionStore();
           const session = store.sessions.find((s) => s.id === sessionId);
           if (session) {
-            session.messageCount = retained.length;
+            session.messageCount = visibleMessageCount(retained);
             session.updated = Date.now();
             saveSessionStore(store);
           }
@@ -4201,17 +5532,26 @@ function createServer(auth: LocalApiAuth): http.Server {
         // restart/profile change; either way the model receives the same
         // session-level anchors as a Codex-style task context.
         const persistedMessages = loadMessages(sessionId);
-        // Natural chat is not a work session: it reads no durable digest and no
-        // IDE context, only what she wrote down. Building the technical summary
-        // for it would both slow the turn and hand the model a pile of file paths
-        // to sound like an assistant about.
+        // Natural chat uses personal notes rather than a technical session digest.
+        // Building that digest would slow the turn and expose unrelated file paths.
         let durableContext = naturalTurnContext ? '' : loadSessionContext(sessionId);
         if (!naturalTurnContext && !durableContext && persistedMessages.length > 0) {
           saveSessionContext(sessionId, persistedMessages);
           durableContext = loadSessionContext(sessionId);
         }
-        // Auto-inject recent memories into durable context (跨会话记忆)
-        const recentMemories = loadRecentMemories(999, MAX_AUTO_MEMORY_CHARS, naturalTurnContext ? NATURE_MEMORY_DIR : MEMORY_DIR);
+        // 2026-12-20：Agent 模式不再把跨会话记忆日志塞进 <durable-session-context>。
+        // 之前是 setSessionContext(durableContext + memorySection)，于是新会话第一句
+        // 「你好」时 durableContext 为空、memorySection 却有 29,119 字（workspace\
+        // .iexa-memory\*.md 的 8 份旧笔记），模型看到的是一个 29K 字的跨会话记忆块
+        // 顶着「durable-session-context」的名头。
+        //
+        // 现在：Agent 模式只发本会话索引（durableContext）；跨会话记忆不再自动注入，
+        // 记忆功能本身不动 —— memory_write / memory_get 两个工具照旧可用，写进
+        // workspace\.iexa-memory\ 的笔记仍会在 memory_get 里读到。
+        // 小楠那一支（naturalTurnContext）逐字不动：她本来就走 setNaturalMemory。
+        const recentMemories = naturalTurnContext
+          ? cleanMemoryForPrompt(loadRecentMemories(999, MAX_AUTO_MEMORY_CHARS, NATURE_MEMORY_DIR))
+          : '';
         const memorySection = recentMemories
           ? naturalTurnContext
             ? `
@@ -4231,7 +5571,8 @@ ${recentMemories}
           agent.setSessionContext('');
           agent.setNaturalMemory(memorySection.trim());
         } else {
-          agent.setSessionContext(durableContext + memorySection + getIDEContextForRoot(sessionProjectRoot(sessionId)));
+          // 只喂本会话索引（当前聊天的关键词/原话/路径/URL/工具摘要）。
+          agent.setSessionContext(durableContext);
         }
         // Restore Codex-style compaction summary (survives restarts)
         const persistedSummary = loadSessionSummary(sessionId);
@@ -4270,9 +5611,6 @@ ${recentMemories}
         if (naturalTurnContext && agent) {
           agent.scrubAssistantText((text) => stripAvoidantLines(text));
         }
-        const ideRoot = sessionProjectRoot(sessionId);
-        const hasIDEContext = !!getIDEContextForRoot(ideRoot);
-        if (hasIDEContext && ideRoot) registerIDEContextTool(agent, ideRoot);
         const visionProfile = configuredVisionProfile(profile.id);
         // The configured vision profile is a fallback, not a replacement for
         // a chat profile that already accepts image input. Native vision must
@@ -4341,7 +5679,7 @@ ${recentMemories}
         for (const binding of pluginBindings) {
           agent.registerDynamicTool(binding.definition, (args, context) => pluginManager.invoke(binding.pluginId, binding.localName, args, context.signal));
         }
-        const availableTools = [...makeAgentTools(true, { shellSession: true, jobs: true, goal: true, bots: true, scheduledTasks: true }), ...agent.toolDefinitions().filter(tool => ['spawn_agent', 'send_input', 'wait_agent', 'close_agent', 'resume_agent', ...(hasIDEContext ? ['ide_context'] : [])].includes(tool.name)), ...(visionProfile && useVisionProxy ? [{
+        const availableTools = [...makeAgentTools(true, { shellSession: true, jobs: true, goal: true, bots: true, scheduledTasks: true }), ...agent.toolDefinitions().filter(tool => ['spawn_agent', 'send_input', 'wait_agent', 'close_agent', 'resume_agent'].includes(tool.name)), ...(visionProfile && useVisionProxy ? [{
           name: 'read_image', description: `Use the configured vision model ${visionProfile.name} to inspect an image file. It returns factual description and OCR text.`,
           parameters: { path: { type: 'string' as const, description: 'Absolute image file path.' }, prompt: { type: 'string' as const, description: 'Optional image question.' } },
           required: ['path'], propertyOrdering: ['path', 'prompt'],
@@ -4526,7 +5864,7 @@ ${recentMemories}
           const trimmedProvisional = provisional.length > limit ? provisional.slice(provisional.length - limit) : provisional;
           await saveMessages(sessionId, trimmedProvisional);
           if (sess) {
-            sess.messageCount = trimmedProvisional.length;
+            sess.messageCount = visibleMessageCount(trimmedProvisional);
             sess.updated = Date.now();
             saveSessionStore(store);
           }
@@ -4558,12 +5896,14 @@ ${recentMemories}
         }, 15_000);
         res.on('close', () => clearInterval(keepAlive));
         clearPermissionSubscription(sessionId);
-        permissionSubscriptions.set(sessionId, permissionBroker.subscribe(sessionId, (pending) => {
-          if (!res.writableEnded) sendSSE(res, 'permission_required', permissionPayload(pending));
+        permissionSubscriptions.set(sessionId, permissionBroker.subscribe(sessionId, pending => {
+          sendSSE(res, 'permission_required', permissionPayload(pending));
+          broadcastSessionEvent('interaction_pending', { sessionId, kind: 'permission' }, sourceClientId);
         }));
         clearQuestionSubscription(sessionId);
-        questionSubscriptions.set(sessionId, questionBroker.subscribe(sessionId, (pending) => {
-          if (!res.writableEnded) sendSSE(res, 'question_required', questionPayload(pending));
+        questionSubscriptions.set(sessionId, questionBroker.subscribe(sessionId, pending => {
+          sendSSE(res, 'question_required', questionPayload(pending));
+          broadcastSessionEvent('interaction_pending', { sessionId, kind: 'question' }, sourceClientId);
         }));
         // AgentLoop reports context after it has assembled the complete model
         // envelope (system prompt, tools, durable context and history). A
@@ -4593,11 +5933,35 @@ ${recentMemories}
           });
         }
         let titleJob: Promise<void> | null = null;
+        const toolStates = new Map<string, import('./runtime/ToolLifecycle').ToolLifecycleEvent>();
+        const partialInputs = new Map<string, string>();
         const streamBatcher = new StreamBatcher((event: string, data: unknown) => {
           sendSSE(res, event, data);
-          broadcastSessionEvent('session_stream', { sessionId, event, data }, sourceClientId);
+          broadcastSessionEvent('session_stream', {
+            sessionId, event, data, turnId: transcriptRecorder.turnId, cursor: ++sessionStreamCursor,
+          }, sourceClientId);
         });
         const emitTurnEvent = (event: string, data: unknown) => streamBatcher.emit(event, data);
+        // Materialise the *current* suffix only on a history read. Flush first:
+        // the returned cursor must cover even the last batched thinking delta.
+        liveChatViews.set(sessionId, () => {
+          streamBatcher.flush();
+          const assistant: ChatMessage = {
+            role: 'assistant', content: assistantFullText, thinking: assistantThinkingText || undefined,
+            thinkingLevel: effectiveThinkingLevel, transcript: transcriptRecorder.snapshot(),
+            status: pausedTurn ? 'paused' : 'running', timestamp: chatTurnStartedAt, usage: lastUsage,
+            // The client projection rewrites artifact URLs and trims large output.
+            // Keep those mutations off the running loop and its durable checkpoint.
+            toolCalls: assistantToolCalls.map(call => ({ ...call, result: call.result && {
+              ...call.result, artifacts: call.result.artifacts?.map(artifact => ({ ...artifact })),
+            } })),
+          };
+          return {
+            promptAt: userMsg.timestamp, turnId: transcriptRecorder.turnId, startedAt: chatTurnStartedAt,
+            messages: [userMsg, ...steeredMessages, assistant],
+            tools: assistantToolCalls.map(({ id }) => ({ id, state: toolStates.get(id), partial: partialInputs.get(id) })),
+          };
+        });
         // event: 'turn_started' carries the model-clamped level to paired clients.
         emitTurnEvent('turn_started', { timestamp: userMsg.timestamp, thinkingLevel: effectiveThinkingLevel, transcriptTurnId: transcriptRecorder.turnId });
 
@@ -4669,6 +6033,7 @@ ${recentMemories}
             }
           },
           onToolState: (event) => {
+            toolStates.set(event.id, event);
             const job = updateJob(sessionId, event.id, (item) => {
               item.status = event.status;
               if (event.startedAt !== undefined) item.startedAt = event.startedAt;
@@ -4682,8 +6047,12 @@ ${recentMemories}
             if (!assistantToolCalls.some(call => call.id === id)) assistantToolCalls.push({ id, name, args: {} });
             emitTurnEvent('tool_start', { id, name });
           },
-          onToolInputDelta: (name, acc, id) => emitTurnEvent('tool_input', { id, name, args: acc }),
+          onToolInputDelta: (name, acc, id) => {
+            if (id) partialInputs.set(id, acc);
+            emitTurnEvent('tool_input', { id, name, args: acc });
+          },
           onToolCallComplete: (id, name, args) => {
+            partialInputs.delete(id);
             transcriptRecorder.recordTool(id, name);
             const existing = assistantToolCalls.find(call => call.id === id);
             if (existing) { existing.name = name; existing.args = args; }
@@ -4869,6 +6238,7 @@ ${recentMemories}
           }
         } finally {
           streamBatcher.flush();
+          liveChatViews.delete(sessionId);
           runningSessionIds.delete(sessionId); ownsSessionLock = false;
           finishPendingAgentInvalidation(sessionId);
           try {
@@ -4892,9 +6262,35 @@ ${recentMemories}
         }
       } finally {
         if (requestController && chatTurnControllers.get(requestSessionId) === requestController) chatTurnControllers.delete(requestSessionId);
-        if (ownsSessionLock) { runningSessionIds.delete(requestSessionId); finishPendingAgentInvalidation(requestSessionId); }
+        if (ownsSessionLock) {
+          liveChatViews.delete(requestSessionId);
+          runningSessionIds.delete(requestSessionId);
+          finishPendingAgentInvalidation(requestSessionId);
+        }
       }
       return;
+    }
+
+    // ===== 出站代理：模型 API 专用 =====
+    // '' = 直连，'system' = 跟随 Windows 系统代理 / *_PROXY，其他 = 代理地址。
+    // 保存即生效，不需要重启；本地回环请求永远直连。
+    if (url.pathname === '/api/proxy') {
+      if (req.method === 'GET') {
+        let configured = '';
+        try { configured = loadSettings().proxy || ''; } catch { configured = ''; }
+        jsonReply(res, 200, { configured, effective: currentModelProxy() });
+        return;
+      }
+      if (req.method === 'POST') {
+        try {
+          const body = JSON.parse(await readBody(req, 4096));
+          const settings = loadSettings();
+          settings.proxy = typeof body.proxy === 'string' ? body.proxy.trim().slice(0, 300) : '';
+          saveSettings(settings);
+          jsonReply(res, 200, { configured: settings.proxy, effective: currentModelProxy() });
+        } catch (error) { badRequestReply(res, error); }
+        return;
+      }
     }
 
     // ===== Fetch models from a custom OpenAI-compatible endpoint =====
@@ -4913,40 +6309,74 @@ ${recentMemories}
           return;
         }
         const isAnthropic = provider === 'anthropic' || (provider === undefined && existingProfile?.provider === 'anthropic');
-        let modelsUrl = baseURL.replace(/\/+$/, '').replace(/\/v1\/messages$/i, '/v1');
-        if (!/\/v1$/i.test(modelsUrl)) modelsUrl += '/v1';
-        modelsUrl += '/models';
-        const endpoint = new URL(modelsUrl);
-        const requestModule = endpoint.protocol === 'https:' ? https : http;
-        requestModule.get(endpoint, {
-          headers: Object.fromEntries(modelRequestHeaders(isAnthropic
-            ? { 'x-api-key': effectiveApiKey, 'anthropic-version': '2023-06-01', 'Accept': 'application/json' }
-            : { 'Authorization': `Bearer ${effectiveApiKey}`, 'Accept': 'application/json' },
-            normalizeCustomUserAgent(userAgent === undefined ? existingProfile?.userAgent : userAgent))),
-          timeout: 20000,
-        }, (r: http.IncomingMessage) => {
-          let data = '';
-          r.on('data', (c: Buffer) => data += c);
-          r.on('end', () => {
-            try {
-              const parsed = JSON.parse(data);
-              // Extract id + context_window + max_completion_tokens from API response.
-              const rawItems = Array.isArray(parsed.data) ? parsed.data : (Array.isArray(parsed) ? parsed : []);
-              const models: Array<{ id: string; contextWindow?: number; maxOutputTokens?: number }> = [];
-              for (const item of rawItems) {
-                if (!item?.id) continue;
-                const ctx = typeof item.context_window === 'number' && item.context_window > 0 ? item.context_window : undefined;
-                const maxOut = typeof item.max_completion_tokens === 'number' && item.max_completion_tokens > 0 ? item.max_completion_tokens : undefined;
-                models.push({ id: item.id, contextWindow: ctx, maxOutputTokens: maxOut });
-              }
-              if (models.length === 0) {
-                jsonReply(res, 404, { error: '未找到可用模型。' });
-                return;
-              }
-              jsonReply(res, 200, { models });
-            } catch { jsonReply(res, 500, { error: '无法解析模型列表。' }); }
-          });
-        }).on('error', (e: Error) => jsonReply(res, 500, { error: `请求失败：${e.message}` }));
+        const ua = normalizeCustomUserAgent(userAgent === undefined ? existingProfile?.userAgent : userAgent);
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        res.once('close', cancel);
+        try {
+          const models = await discoverModels(baseURL, effectiveApiKey, isAnthropic, ua, controller.signal);
+          if (!res.destroyed) jsonReply(res, 200, { models });
+        } catch (error) {
+          if (res.destroyed) return;
+          if (!(error instanceof ModelListError)) throw error;
+          // status=0 表示根本没拿到响应（网络层），不能直接当 HTTP 状态用。
+          jsonReply(res, error.status || 502, { error: error.message });
+        } finally {
+          res.off('close', cancel);
+        }
+      } catch (error) { badRequestReply(res, error); }
+      return;
+    }
+
+    // Add-only. An editor profile supplies a connection, never a destination ID.
+    if (url.pathname === '/api/profiles/batch' && req.method === 'POST') {
+      try {
+        const { profile, models, sourceProfileId } = JSON.parse(await readBody(req, 1_000_000));
+        if (!profile || typeof profile.provider !== 'string' || !profile.provider.trim()
+          || typeof profile.baseURL !== 'string' || typeof profile.apiKey !== 'string'
+          || !Array.isArray(models) || !models.length) {
+          throw new Error('请填写连接信息并勾选模型。');
+        }
+        const settings = loadSettings();
+        const baseURL = profile.baseURL.trim();
+        const endpoint = (url?: string) => (url || '').trim().replace(/\/+$/, '');
+        let apiKey = profile.apiKey.trim();
+        if (!apiKey) {
+          const source = settings.profiles.find(item => item.id === sourceProfileId);
+          if (!source?.apiKey || source.provider !== profile.provider || endpoint(source.baseURL) !== endpoint(baseURL)) {
+            throw new Error('请为当前服务商和接口地址填写 API 密钥。');
+          }
+          apiKey = source.apiKey;
+        }
+        const common = normalizeSubmittedProfile({
+          id: '', name: '', model: '', provider: profile.provider, baseURL, apiKey,
+          userAgent: profile.userAgent, apiMode: profile.apiMode, tokenPrice: profile.tokenPrice,
+          visionCapability: profile.visionCapability, fastModeSupported: profile.fastModeSupported,
+        });
+        const seen = new Set(settings.profiles.filter(item =>
+          item.provider === common.provider && endpoint(item.baseURL) === endpoint(baseURL)
+          && item.apiKey === apiKey && (item.apiMode === 'responses') === (common.apiMode === 'responses')
+        ).map(item => item.model));
+        const additions: ModelProfile[] = [];
+        for (const choice of models) {
+          const model = typeof choice?.id === 'string' ? choice.id.trim() : '';
+          if (!model) throw new Error('勾选的模型缺少模型 ID。');
+          if (seen.has(model)) continue;
+          seen.add(model);
+          additions.push(normalizeSubmittedProfile({
+            ...common, id: 'p_' + crypto.randomUUID(), name: model, model,
+            contextWindow: choice.contextWindow, maxOutputTokens: choice.maxOutputTokens,
+          }));
+        }
+        if (additions.length) {
+          settings.profiles.push(...additions);
+          if (!settings.activeProfileId) settings.activeProfileId = additions[0].id;
+          saveSettings(settings);
+          // Avoid sending an inference request to every model just for importing a list.
+          const active = additions.find(item => item.id === settings.activeProfileId);
+          if (active) void probeSystemChannel(active);
+        }
+        jsonReply(res, 200, { ok: true, added: additions.length, skipped: models.length - additions.length });
       } catch (error) { badRequestReply(res, error); }
       return;
     }
@@ -4959,6 +6389,7 @@ ${recentMemories}
           ...p,
           apiKey: maskKey(p.apiKey),
           maxThinkingLevel: maxThinkingLevel(p.provider, p.model),
+          thinkingLevels: thinkingLevelsFor(p.provider, p.model),
           thinkingWire: thinkingWire(p.provider, p.model),
           supportsFastMode: profileSupportsFastMode(p),
         }));
@@ -4968,6 +6399,7 @@ ${recentMemories}
           activeProfileId: s.activeProfileId,
           thinkingLevel: normalizeThinkingLevel(s.thinkingLevel),
           contextCompactionLimit: normalizeContextCompactionLimit(s.contextCompactionLimit) ?? null,
+          proxy: normalizeProxyUrl(s.proxy),
         });
         return;
       }
@@ -4976,54 +6408,13 @@ ${recentMemories}
         const body = await readBody(req);
         try {
           const profile: ModelProfile = JSON.parse(body);
-          if (profile.userAgent !== undefined) profile.userAgent = normalizeCustomUserAgent(profile.userAgent);
           if (!profile.id) profile.id = 'p_' + Date.now();
-          if (!profile.name) profile.name = profile.model || '未命名';
-          if (profile.contextWindow != null) {
-            const cw = Number(profile.contextWindow);
-            profile.contextWindow = Number.isFinite(cw) && cw > 0 ? Math.floor(cw) : undefined;
-          }
-          if (profile.maxOutputTokens != null) {
-            const mo = Number(profile.maxOutputTokens);
-            profile.maxOutputTokens = Number.isFinite(mo) && mo > 0 ? Math.floor(mo) : undefined;
-          }
-          profile.fastModeSupported = profile.fastModeSupported === true;
-          profile.systemPromptInUser = profile.systemPromptInUser === true;
-          profile.apiMode = profile.provider === 'anthropic' ? 'anthropic_messages'
-            : profile.apiMode === 'responses' ? 'responses' : 'chat_completions';
           const s = loadSettings();
           const idx = s.profiles.findIndex(p => p.id === profile.id);
-          if (idx >= 0) {
-            // Editing a profile never requires exposing or resubmitting its saved key.
-            if (!profile.apiKey?.trim()) profile.apiKey = s.profiles[idx].apiKey;
-            if (profile.userAgent === undefined) profile.userAgent = s.profiles[idx].userAgent;
-            // Older clients omit this field; preserve a manually selected capability.
-            if (profile.visionCapability === undefined) profile.visionCapability = s.profiles[idx].visionCapability;
-            if (profile.tokenPrice === undefined) profile.tokenPrice = s.profiles[idx].tokenPrice;
-            s.profiles[idx] = profile;
-          }
+          normalizeSubmittedProfile(profile, s.profiles[idx]);
+          if (idx >= 0) s.profiles[idx] = profile;
           else s.profiles.push(profile);
-          profile.visionCapability = profile.visionCapability === 'native' || profile.visionCapability === 'text'
-            ? profile.visionCapability
-            : 'auto';
           if (!s.activeProfileId) s.activeProfileId = profile.id;
-          const incomingRates = profile.tokenPrice as Partial<TokenPrice> | null | undefined;
-          if (incomingRates && typeof incomingRates === 'object') {
-            const normalizeRate = (value: unknown): number | undefined => {
-              if (value === '' || value === null || value === undefined) return undefined;
-              const rate = Number(value);
-              return Number.isFinite(rate) && rate >= 0 && rate <= 1_000_000 ? rate : undefined;
-            };
-            const input = normalizeRate(incomingRates.input);
-            const output = normalizeRate(incomingRates.output);
-            const cacheRead = normalizeRate(incomingRates.cacheRead);
-            const cacheCreation = normalizeRate(incomingRates.cacheCreation);
-            profile.tokenPrice = input !== undefined && output !== undefined
-              ? { input, output, ...(cacheRead !== undefined ? { cacheRead } : {}), ...(cacheCreation !== undefined ? { cacheCreation } : {}) }
-              : undefined;
-          } else profile.tokenPrice = undefined;
-          const savedIndex = s.profiles.findIndex((item) => item.id === profile.id);
-          if (savedIndex >= 0) s.profiles[savedIndex] = profile;
           saveSettings(s);
           // 探测这个网关吃不吃 system。放到后台，不拖慢保存。
           void probeSystemChannel(profile);
@@ -5449,6 +6840,50 @@ ${recentMemories}
       return;
     }
 
+    // 手动改会话归属：root 传 '' 就是「移出项目」，回到「无项目」分组。
+    // 侧栏右键菜单靠它把会话在项目和「无项目」之间搬，不再依赖「打开项目」这个动作。
+    if (url.pathname === '/api/sessions/project' && req.method === 'POST') {
+      try {
+        const body = JSON.parse(await readBody(req, 64 * 1024));
+        const ids: string[] = (Array.isArray(body.sessionIds) ? body.sessionIds : [body.sessionId])
+          .map((value: unknown) => String(value || '').trim())
+          .filter(Boolean);
+        if (ids.length === 0) { jsonReply(res, 400, { error: '缺少 sessionId' }); return; }
+        let nextRoot = '';
+        if (typeof body.root === 'string' && body.root.trim()) {
+          try {
+            nextRoot = fs.realpathSync.native(body.root.trim());
+            if (!fs.statSync(nextRoot).isDirectory()) throw new Error('not a directory');
+          } catch {
+            jsonReply(res, 400, { error: '项目目录不存在' }); return;
+          }
+        }
+        const store = loadSessionStore();
+        const touched: Session[] = [];
+        for (const id of ids) {
+          const session = store.sessions.find((item) => item.id === id);
+          if (!session) continue;
+          if (nextRoot) {
+            session.projectRoot = nextRoot;
+            session.projectName = path.basename(nextRoot);
+          } else {
+            session.projectRoot = '';
+            delete session.projectName;
+          }
+          touched.push(session);
+        }
+        if (touched.length === 0) { jsonReply(res, 404, { error: '会话未找到' }); return; }
+        saveSessionStore(store);
+        for (const session of touched) {
+          broadcastSessionEvent('session_changed', { sessionId: session.id, reason: 'project', session });
+        }
+        jsonReply(res, 200, { ok: true, projectRoot: nextRoot, sessions: touched });
+      } catch {
+        jsonReply(res, 400, { error: '无效的 JSON' });
+      }
+      return;
+    }
+
     // Forget a recent entry without touching the folder on disk. The list is a
     // convenience cache, so removing one row must not delete anything else.
     if (url.pathname === '/api/project/recent/remove' && req.method === 'POST') {
@@ -5473,7 +6908,6 @@ ${recentMemories}
 
     // ===== Local extension plugins: install, lifecycle, tools and sandboxed UI =====\; each reports whether it owned the request.
     // Order matters only where prefixes overlap, which they do not here.
-    if (await handleGitRoute(req, res, url, gitRouteContext)) return;
     if (await handleFileRoute(req, res, url, fileRouteContext)) return;
     if (await handleTtsRoute(req, res, url, { workspaceDir: WORKSPACE_DIR })) return;
 
@@ -5509,6 +6943,10 @@ export function startServer(port: number = PORT, autoOpen: boolean = true, host:
   return new Promise((resolve, reject) => {
     if (!['127.0.0.1', '::1', 'localhost'].includes(host)) { reject(new Error('Desktop listener must use loopback; use the HTTPS mobile bridge for LAN.')); return; }
     backfillSessionContexts();
+    // 出站代理要在任何模型请求之前就位（模型列表、对话、余额探测共用同一条通道）。
+    try { setModelProxy(loadSettings().proxy); } catch { setModelProxy(''); }
+    // 旧版本把「无项目」会话并进当前项目的坏数据，在这里一次性放回去。
+    migrateLegacyProjectBindings();
     const repairedTurns = markInterruptedTurns(WORKSPACE_DIR, messageStore);
     // Repairs conversations written while the prompt was being stored twice.
     removeDuplicatePrompts(WORKSPACE_DIR, messageStore);
@@ -5533,16 +6971,32 @@ export function startServer(port: number = PORT, autoOpen: boolean = true, host:
       } catch {
         /* A broken schedule file must never stop the server from starting. */
       }
-      // 后台把每个 profile 探一遍。串行跑，避免同时打十个请求把额度打空。
+      // 后台把每个 profile 探一遍。并发跑，上限 4：每个 profile 独立，串行会让
+      // 11 个 profile 最坏等 11×60 秒，启动后很久才有结论；但全放开关卡会一起
+      // 打到网关触发限流，所以压到 4 路。
       // 不 await：探测慢也不能拖住启动。
       void (async () => {
         try {
-          const profiles = loadSettings().profiles;
-          console.log(`[probe] 开始探测 ${profiles.length} 个 profile`);
-          for (const p of profiles) {
-            try { await probeSystemChannel(p); }
-            catch (error) { console.log(`[probe] ${p.id} 探测异常: ${(error as Error).message}`); }
-          }
+          const settings = loadSettings();
+          // 先探当前在用的 profile：它最可能马上要发消息，结论要最先落盘。
+          const activeId = settings.activeProfileId;
+          const profiles = [...settings.profiles].sort(
+            (a, b) => Number(b.id === activeId) - Number(a.id === activeId),
+          );
+          console.log(`[probe] 开始探测 ${profiles.length} 个 profile（并发 4）`);
+          const limit = 4;
+          let cursor = 0;
+          const worker = async (): Promise<void> => {
+            for (;;) {
+              const index = cursor;
+              cursor += 1;
+              const p = profiles[index];
+              if (!p) return;
+              try { await probeSystemChannel(p); }
+              catch (error) { console.log(`[probe] ${p.id} 探测异常: ${(error as Error).message}`); }
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(limit, profiles.length) }, () => worker()));
           console.log('[probe] 探测结束');
         } catch { /* 探测失败不影响服务 */ }
       })();

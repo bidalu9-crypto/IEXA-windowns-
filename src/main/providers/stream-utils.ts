@@ -1,5 +1,6 @@
 import { ProviderError } from './ProviderError';
 import { modelRequestHeaders } from './RequestHeaders';
+import { modelFetch } from './ModelTransport';
 
 export const STREAM_RETRY_DELAYS_MS = [2000, 5000, 10000];
 
@@ -47,7 +48,7 @@ export async function fetchWithRetry(
   for (let attempt = 0; attempt < attempts; attempt++) {
     throwIfAborted(signal);
     try {
-      const response = await fetch(input, requestInit);
+      const response = await modelFetch(input, requestInit);
       if (signal?.aborted) {
         void response.body?.cancel().catch(() => {});
         throwIfAborted(signal);

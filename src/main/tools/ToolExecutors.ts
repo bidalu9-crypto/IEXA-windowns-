@@ -16,7 +16,6 @@ import { CommandPolicy } from './shell/CommandPolicy';
 import { MemoryRetriever } from '../memory/MemoryRetriever';
 import { PathSandbox, PathPolicy } from '../security/PathSandbox';
 import { NetworkPolicy } from '../security/NetworkPolicy';
-import { recordIDEFileChange } from '../ide/IDEReviewStore';
 
 export type ToolPathPolicy = Omit<PathPolicy, 'workspaceDir' | 'allowMissing'>;
 
@@ -151,6 +150,28 @@ function safeSlice(value: string, maxCharacters: number, fromEnd = false): strin
   return (fromEnd ? characters.slice(-maxCharacters) : characters.slice(0, maxCharacters)).join('');
 }
 
+/**
+ * 记忆落盘前洗笔迹。
+ *
+ * 这份笔记每轮都会被当成「我写过的话」读回模型，所以笔迹就是示范：
+ *   1. 引号。笔记里用引号标原话很正常，读回去就成了「说话要加引号」的示范。
+ *   2. 「对话里我（小楠）已表明：…」这种第三人称报告。它没有具体内容，只
+ *      示范了「先报一句我在说，再往下讲」——「自导自演」的入口。
+ *
+ * 洗的是笔迹，不是内容：原话照旧写，只是不圈引号；元描述改回第一人称。
+ */
+export function sanitizeMemoryEntry(content: string): string {
+  return String(content || '')
+    .split('\n')
+    .map((line) => line
+      .replace(/^(?:对话里|聊天里|对话中|聊天中)\s*我[（(]?\s*小楠\s*[)）]?\s*(?:已|也|还)?\s*(?:表明|强调|说过|表示|提过|划了|反复提醒|反复说)\s*[：:，,]?\s*/u, '我跟他说过，')
+      .replace(/[「」『』“”‘’"]/g, '')
+      .trim())
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+}
+
 function adaptLineEndings(value: string, content: string): string {
   if (!value.includes('\n') && !value.includes('\r')) return value;
   const eol = content.includes('\r\n') ? '\r\n' : content.includes('\r') && !content.includes('\n') ? '\r' : '\n';
@@ -197,7 +218,6 @@ function changeSummary(filePath: string, before: string, after: string, absolute
   // keep long, edit-heavy sessions light (they used to carry 120K chars per side).
   const limit = 30000;
   const afterBytes = encodedAfter || Buffer.from(after, 'utf8');
-  recordIDEFileChange(absolutePath, before, after, beforeExists, afterBytes);
   const diff = fileChanges.diff(before, after);
   const rollback = beforeBytes.length <= 512 * 1024 && afterBytes.length <= 512 * 1024 ? {
     version: 1 as const, beforeExists, beforeBase64: beforeBytes.toString('base64'),
@@ -567,6 +587,15 @@ export class MemoryTools {
       try {
         const root = await this.verifyRoot();
         await this.verifyMemoryFiles(root);
+        // 笔记落盘前先洗一遍笔迹。
+        //
+        // 这份笔记每轮都会被当成「我写过的话」读回模型。所以笔迹就是示范：
+        //   1. 引号。笔记里用引号标原话很正常，但读回去就成了「说话要加引号」。
+        //   2. 「对话里我（小楠）已表明：…」这种第三人称报告。它没有具体内容，
+        //      只示范了「先报一句我在说，再往下讲」——「自导自演」的入口。
+        //
+        // 洗的是笔迹，不是内容：原话照旧写，只是不圈引号；元描述改回第一人称。
+        content = sanitizeMemoryEntry(content);
         // 本地时间，不是 UTC。
         //
         // 原来用的是 toISOString()，它永远返回 UTC：北京时间凌晨 0 点写的记忆，

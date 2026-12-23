@@ -1,8 +1,7 @@
 // =============================================================================
 // Project files panel
 //
-// OpenCode-style workspace browser: project root, git status, file list,
-// checkpoints and previews.
+// Project navigation, search and read-only previews share one modal card.
 //
 // Classic script, extracted verbatim from app.js. Top-level declarations land
 // in the global lexical environment, so app.js and the other services keep
@@ -16,32 +15,12 @@ let filesCurrentPath = '.';
 let filesSelectedPath = '';
 let filesPollTimer = null;
 let filesLastSig = '';
-let workbenchView = 'files';
+let filesListEpoch = 0;
+let filePreviewEpoch = 0;
 let workspaceSearchTimer = null;
 let workspaceSearchEpoch = 0;
-let gitLoadInFlight = false;
-let gitLoadEpoch = 0;
-let gitStatusSignature = '';
-let gitReloadRequested = false;
-let ideProjectSyncEpoch = 0;
 let projectOpenEpoch = 0;
 let projectMutationQueue = Promise.resolve();
-
-// Follow the one project selected by the backend. This does not open a second
-// picker or accept an independent IDE root from the page.
-async function syncIDEProject() {
-  const epoch = ++ideProjectSyncEpoch;
-  const expected = projectRoot;
-  const normalize = value => String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  if (!window.iexaDesktop?.ide?.currentProject || !window.IexaIDE?.bindProject) return;
-  try {
-    const project = await window.iexaDesktop.ide.currentProject();
-    if (epoch !== ideProjectSyncEpoch || normalize(projectRoot) !== normalize(expected)) return;
-    if (project?.__ideError) throw Error(project.__ideError.message);
-    if (normalize(project?.root) !== normalize(expected)) return;
-    await window.IexaIDE.bindProject(project || null);
-  } catch (error) { console.error('[IDE] Project sync:', error.message || error); }
-}
 
 function formatFileSize(n) {
   if (n < 1024) return n + ' B';
@@ -49,221 +28,42 @@ function formatFileSize(n) {
   return (n / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
-function switchWorkbenchView(view) {
-  if (!['files', 'git', 'search', 'terminal', 'ide'].includes(view)) return;
-  workbenchView = view;
-  window.IexaPanelWidths?.setIDEMode(view === 'ide');
-  if (view !== 'git') gitReloadRequested = false;
-  const filesList = document.getElementById('filesList');
-  const filesPreview = document.getElementById('filesPreview');
-  const gitPanel = document.getElementById('gitPanel');
-  const searchPanel = document.getElementById('searchPanel');
-  const terminalPanel = document.getElementById('terminalPanel');
-  if (filesList) filesList.style.display = view === 'files' ? '' : 'none';
-  if (filesPreview) filesPreview.style.display = view === 'files' && filesPreview.dataset.open === 'true' ? 'flex' : 'none';
-  if (gitPanel) gitPanel.style.display = view === 'git' ? 'block' : 'none';
-  if (searchPanel) searchPanel.style.display = view === 'search' ? 'flex' : 'none';
-  if (terminalPanel) terminalPanel.style.display = view === 'terminal' ? 'flex' : 'none';
-  const idePanel = document.getElementById('idePanel');
-  if (idePanel) idePanel.style.display = view === 'ide' ? 'flex' : 'none';
-  window.IexaIDE?.activate(view === 'ide');
-  if (view === 'ide' && typeof syncIDEProject === 'function') void syncIDEProject();
-  document.querySelectorAll('.workbench-tab').forEach((button) => {
-    button.classList.toggle('active', button.dataset.workbenchView === view);
+// Native dialogs keep focus in the active card and out of the transcript.
+function bindWorkspaceDialog(dialog, onOpen, onClose) {
+  const open = () => {
+    if (dialog.open || document.body.dataset.mobileCapability === 'chat') return;
+    dialog.showModal();
+    onOpen();
+  };
+  document.querySelectorAll('button[aria-controls="' + dialog.id + '"]').forEach(button => {
+    button.addEventListener('click', open);
   });
-  if (view === 'git') loadGitWorkbench();
-  if (view === 'search') document.getElementById('workspaceSearchInput')?.focus();
-  if (view === 'terminal') loadTerminalSessions();
-}
-
-function renderGitStatus(data) {
-  const panel = document.getElementById('gitPanel');
-  if (!panel) return;
-  const commitDraft = panel.querySelector('#gitCommitMessage')?.value || '';
-  if (!projectRoot) {
-    panel.innerHTML = '<div class="workbench-empty">' + IexaI18n.t('git.openProjectHint') + '</div>';
-    return;
-  }
-  if (!data.available || data.error) {
-    panel.innerHTML = `<div class="workbench-empty">${escapeHtml(data.error || IexaI18n.t('git.statusUnavailable'))}</div>`;
-    return;
-  }
-  if (!data.repository) {
-    panel.innerHTML = '<div class="workbench-empty">' + IexaI18n.t('git.notRepo') + '</div>';
-    return;
-  }
-  const files = data.files || [];
-  const branches = data.branches || [];
-  const commits = data.commits || [];
-  const counts = [];
-  const gitArrow = (dir, n) => `<span class="git-sync">${uiIcon(dir)}${n}</span>`;
-  if (Number.isFinite(data.ahead) && data.ahead) counts.push(gitArrow('arrow-up', data.ahead));
-  if (Number.isFinite(data.behind) && data.behind) counts.push(gitArrow('arrow-down', data.behind));
-  const fileHtml = files.length ? files.map((file) => {
-    const staged = file.index && file.index !== ' ';
-    const working = file.workTree && file.workTree !== ' ';
-    const label = `${staged ? file.index : ' '}${working ? file.workTree : ' '}`.trim() || '??';
-    const action = `${staged
-      ? '<button type="button" class="git-file-action" data-git-action="unstage">' + IexaI18n.t('git.unstage') + '</button>'
-      : '<button type="button" class="git-file-action" data-git-action="stage">' + IexaI18n.t('git.stage') + '</button>'}${working ? '<button type="button" class="git-file-action git-file-restore" data-git-action="restore">' + IexaI18n.t('git.restore') + '</button>' : ''}`;
-    return `<div class="git-file" data-path="${escapeHtml(file.path)}" data-staged="${staged && !working ? '1' : '0'}">
-      <span class="git-file-status${staged ? ' is-staged' : ''}">${escapeHtml(label)}</span>
-      <span class="git-file-path" title="${escapeHtml(file.path)}">${escapeHtml(file.path)}</span>
-      <span class="git-file-actions">${action}</span>
-    </div>`;
-  }).join('') : '<div class="workbench-empty">' + IexaI18n.t('git.clean') + '</div>';
-  const branchOptions = branches.map((branch) => `<option value="${escapeHtml(branch.name)}"${branch.current ? ' selected' : ''}>${escapeHtml(branch.name)}</option>`).join('');
-  const commitHtml = commits.length ? commits.map((commit) => `<div class="git-log-entry" title="${escapeHtml(`${commit.hash}\n${commit.author}\n${commit.committedAt}`)}"><code>${escapeHtml(commit.shortHash)}</code><span>${escapeHtml(commit.subject)}</span></div>`).join('') : '<div class="git-log-empty">' + IexaI18n.t('git.noCommits') + '</div>';
-  panel.innerHTML = `
-    <div class="git-overview">
-      <span class="git-branch" title="${escapeHtml(data.branch || '')}"><svg class="ui-icon git-branch-icon" aria-hidden="true" focusable="false"><use href="#ui-branch"/></svg>${escapeHtml(data.branch || '(detached HEAD)')}</span>
-      <span class="git-counts">${counts.length ? counts.join('') : escapeHtml(files.length ? IexaI18n.t('git.changedFiles', { count: files.length }) : IexaI18n.t('git.synced'))}</span>
-    </div>
-    <div class="git-toolbar">
-      <select id="gitBranchSelect" aria-label="${IexaI18n.t('git.switchBranch')}">${branchOptions || `<option>${escapeHtml(data.branch || '(detached HEAD)')}</option>`}</select>
-      <button type="button" data-git-operation="create-branch" title="${IexaI18n.t('git.createBranch')}"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-plus"/></svg></button>
-      <button type="button" data-git-operation="pull" title="${IexaI18n.t('git.pull')}"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-arrow-down"/></svg></button>
-      <button type="button" data-git-operation="push" title="${IexaI18n.t('git.push')}"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-arrow-up"/></svg></button>
-    </div>
-    ${files.length ? `<div class="git-section-label">${IexaI18n.t('git.changesLabel')}${files.length})</div>${fileHtml}` : fileHtml}
-    ${files.length ? `<div class="git-commit-box"><button type="button" class="git-stage-all" data-git-operation="stage-all">${IexaI18n.t('git.stageAll')}</button><textarea id="gitCommitMessage" rows="2" placeholder="${IexaI18n.t('git.commitMessage')}"></textarea><button type="button" class="git-commit-submit" data-git-operation="commit">${IexaI18n.t('git.commit')}</button></div>` : ''}
-    <div class="git-section-label">${IexaI18n.t('git.recentCommits')}</div>
-    <div class="git-log">${commitHtml}</div>
-    <div id="gitDiffHost"></div>
-  `;
-  panel.querySelectorAll('.git-file').forEach((row) => {
-    row.addEventListener('click', async (event) => {
-      const action = event.target.closest('[data-git-action]');
-      const target = row.dataset.path;
-      if (!target) return;
-      if (action) {
-        event.stopPropagation();
-        if (action.dataset.gitAction === 'restore' && !(await window.IexaDialogs.confirm(IexaI18n.t('git.confirmRestore', { path: target })))) return;
-        runGitMutation(action.dataset.gitAction, target);
-      } else {
-        openGitDiff(target, row.dataset.staged === '1');
-      }
-    });
+  dialog.querySelector('.workspace-close').addEventListener('click', () => dialog.close());
+  let backdrop = false;
+  dialog.addEventListener('pointerdown', event => { backdrop = event.target === dialog; });
+  dialog.addEventListener('click', event => {
+    if (backdrop && event.target === dialog) dialog.close();
+    backdrop = false;
   });
-  panel.querySelector('#gitBranchSelect')?.addEventListener('change', (event) => {
-    runGitOperation('switch', { branch: event.target.value });
-  });
-  panel.querySelectorAll('[data-git-operation]').forEach((button) => {
-    button.addEventListener('click', async () => {
-      const operation = button.dataset.gitOperation;
-      if (operation === 'create-branch') {
-        const branch = (await window.IexaDialogs.prompt(IexaI18n.t('git.newBranchPrompt')));
-        if (branch && branch.trim()) runGitOperation(operation, { branch: branch.trim() });
-        return;
-      }
-      if (operation === 'commit') {
-        const message = panel.querySelector('#gitCommitMessage')?.value || '';
-        runGitOperation(operation, { message });
-        return;
-      }
-      runGitOperation(operation, {});
-    });
-  });
-  const commitInput = panel.querySelector('#gitCommitMessage');
-  if (commitInput && commitDraft) commitInput.value = commitDraft;
+  dialog.addEventListener('keydown', event => event.stopPropagation());
+  dialog.addEventListener('close', () => { if (!dialog.open) onClose(); });
 }
 
-function gitStatusSignatureOf(data) {
-  const files = (data.files || []).map((file) => `${file.path}\0${file.index}\0${file.workTree}`).join('\1');
-  const commits = (data.commits || []).map((commit) => `${commit.hash}\0${commit.subject}`).join('\1');
-  return [data.repository ? '1' : '0', data.branch || '', data.ahead ?? '', data.behind ?? '', files, commits].join('\2');
-}
-
-async function loadGitWorkbench(force = false) {
-  if (workbenchView !== 'git') return;
-  const panel = document.getElementById('gitPanel');
-  if (!panel) return;
-  if (!projectRoot) { renderGitStatus({}); return; }
-  if (gitLoadInFlight) {
-    if (force) gitReloadRequested = true;
-    return;
-  }
-  gitLoadInFlight = true;
-  const epoch = ++gitLoadEpoch;
-  try {
-    const response = await fetch(`${API_BASE}/api/git/status`);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || IexaI18n.t('git.readStatusFailed'));
-    if (data.repository) {
-      const [branchesResponse, logResponse] = await Promise.all([
-        fetch(`${API_BASE}/api/git/branches`),
-        fetch(`${API_BASE}/api/git/log?limit=12`),
-      ]);
-      const branchesData = await branchesResponse.json();
-      const logData = await logResponse.json();
-      if (branchesResponse.ok) data.branches = branchesData.branches || [];
-      if (logResponse.ok) data.commits = logData.entries || [];
-    }
-    if (epoch !== gitLoadEpoch || workbenchView !== 'git') return;
-    const signature = gitStatusSignatureOf(data);
-    // Do not rebuild the panel when polling sees the same repository state.
-    // This keeps an open diff and an in-progress commit message intact.
-    if (!force && signature === gitStatusSignature) return;
-    gitStatusSignature = signature;
-    renderGitStatus(data);
-  } catch (error) {
-    if (epoch === gitLoadEpoch) panel.innerHTML = `<div class="workbench-empty">${escapeHtml(error.message || String(error))}</div>`;
-  } finally {
-    gitLoadInFlight = false;
-    if (gitReloadRequested) {
-      gitReloadRequested = false;
-      loadGitWorkbench(true);
-    }
-  }
-}
-
-async function runGitOperation(operation, body) {
-  if (!operation) return;
-  try {
-    const response = await fetch(`${API_BASE}/api/git/${operation}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body || {}),
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || IexaI18n.t('git.operationFailed'));
-    await loadGitWorkbench(true);
-  } catch (error) {
-    addError(IexaI18n.t('git.operationFailedPrefix') + (error.message || error));
-  }
-}
-
-async function runGitMutation(action, target) {
-  try {
-    const response = await fetch(`${API_BASE}/api/git/${action}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ paths: [target] }),
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || IexaI18n.t('git.operationFailed'));
-    await loadGitWorkbench(true);
-  } catch (error) {
-    addError(IexaI18n.t('git.operationFailedPrefix') + (error.message || error));
-  }
-}
-
-async function openGitDiff(target, staged) {
-  const host = document.getElementById('gitDiffHost');
-  if (!host) return;
-  host.innerHTML = '<div class="workbench-empty">' + IexaI18n.t('git.loadingDiff') + '</div>';
-  try {
-    const response = await fetch(`${API_BASE}/api/git/diff?path=${encodeURIComponent(target)}&staged=${staged ? '1' : '0'}`);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || IexaI18n.t('git.readDiffFailed'));
-    const title = `${data.staged ? IexaI18n.t('git.staged') : IexaI18n.t('git.unstaged')} · ${data.path || target}`;
-    host.innerHTML = `<div class="git-diff-head"><strong title="${escapeHtml(title)}">${escapeHtml(title)}</strong><button type="button" class="git-diff-close ui-icon-button" aria-label="${IexaI18n.t('git.closeDiff')}">${uiIcon('close')}</button></div><pre class="git-diff"></pre>`;
-    const diff = host.querySelector('.git-diff');
-    if (diff) diff.textContent = data.content || IexaI18n.t('git.noDiff');
-    if (data.truncated && diff) diff.textContent += '\n\n' + IexaI18n.t('git.diffTruncated');
-    host.querySelector('.git-diff-close')?.addEventListener('click', () => { host.innerHTML = ''; });
-  } catch (error) {
-    host.innerHTML = `<div class="workbench-empty">${escapeHtml(error.message || String(error))}</div>`;
+function updateProjectSearch(reset = false) {
+  const input = document.getElementById('workspaceSearchInput');
+  const results = document.getElementById('workspaceSearchResults');
+  if (!input || !results) return;
+  clearTimeout(workspaceSearchTimer);
+  ++workspaceSearchEpoch;
+  if (reset || !projectRoot) input.value = '';
+  input.disabled = !projectRoot;
+  const query = input.value.trim();
+  document.getElementById('filesList').hidden = !!query;
+  document.getElementById('filesCrumb').hidden = !!query;
+  results.hidden = !query;
+  results.replaceChildren();
+  if (query) {
+    workspaceSearchTimer = setTimeout(() => searchWorkspaceText(query), 200);
   }
 }
 
@@ -291,13 +91,12 @@ async function searchWorkspaceText(query) {
       resultsHost.innerHTML = '<div class="workbench-empty">' + IexaI18n.t('search.noResults') + '</div>';
       return;
     }
-    resultsHost.innerHTML = results.map((result) => `<button type="button" class="workspace-search-result" data-path="${escapeHtml(result.path)}" title="${escapeHtml(result.path)}:${result.line}"><span class="workspace-search-path">${escapeHtml(result.path)}:${result.line}:${result.column}</span><span class="workspace-search-preview">${escapeHtml(result.preview)}</span></button>`).join('');
+    resultsHost.innerHTML = results.map((result) => `<button type="button" class="workspace-search-result" data-line="${Number(result.line)}" data-path="${escapeHtml(result.path)}" title="${escapeHtml(result.path)}:${result.line}"><span class="workspace-search-path">${escapeHtml(result.path)}:${result.line}:${result.column}</span><span class="workspace-search-preview">${escapeHtml(result.preview)}</span></button>`).join('');
     resultsHost.querySelectorAll('.workspace-search-result').forEach((button) => {
       button.addEventListener('click', async () => {
         const target = button.dataset.path;
         if (!target) return;
-        switchWorkbenchView('files');
-        await openFilePreview(target);
+        await openFilePreview(target, Number(button.dataset.line));
       });
     });
   } catch (error) {
@@ -306,9 +105,9 @@ async function searchWorkspaceText(query) {
 }
 
 function fileIcon(entry) {
-  if (window.IexaIDEFileIcons) {
-    const asset = window.IexaIDEFileIcons.resolve(entry.name || entry.path || '', { directory: entry.type === 'dir' });
-    return `<img class="ide-file-icon" src="vendor/file-icons/${asset}.svg" alt="" aria-hidden="true" draggable="false" width="16" height="16">`;
+  if (window.IexaProjectFileIcons) {
+    const asset = window.IexaProjectFileIcons.resolve(entry.name || entry.path || '', { directory: entry.type === 'dir' });
+    return `<img class="project-file-icon" src="vendor/file-icons/${asset}.svg" alt="" aria-hidden="true" draggable="false" width="16" height="16">`;
   }
   const name = String(entry.name || '').toLowerCase();
   const ext = name.includes('.') ? name.split('.').pop() : '';
@@ -360,18 +159,18 @@ function fileIcon(entry) {
 
 function showFilesEmpty(recent) {
   const list = document.getElementById('filesList');
-  const pathEl = document.getElementById('filesPath');
   const crumb = document.getElementById('filesCrumb');
   const title = document.getElementById('filesPanelTitle');
   const refreshBtn = document.getElementById('filesRefreshBtn');
   const closeProj = document.getElementById('filesCloseProjectBtn');
   closeFilePreview();
+  updateProjectSearch(true);
   if (title) {
+    title.dataset.i18n = 'ui.43';
     title.textContent = IexaI18n.t('ui.43');
     title.removeAttribute('title');
     title.removeAttribute('aria-label');
   }
-  if (pathEl) pathEl.style.display = 'none';
   if (crumb) { crumb.style.display = 'none'; crumb.innerHTML = ''; }
   if (refreshBtn) refreshBtn.style.display = 'none';
   if (closeProj) closeProj.style.display = 'none';
@@ -460,7 +259,7 @@ async function loadProjectState() {
     projectRoot = data.root || null;
     projectName = data.name || null;
     projectRecent = data.recent || [];
-    await syncIDEProject();
+    updateProjectSearch(true);
     if (projectRoot) {
       filesCurrentPath = '.';
       await loadFilesList('.', false);
@@ -490,22 +289,21 @@ async function openProjectPath(rootPath) {
     projectRoot = data.root || null;
     projectName = data.name || null;
     projectRecent = data.recent || [];
-    gitStatusSignature = '';
-    gitLoadEpoch++;
+    updateProjectSearch(true);
     filesCurrentPath = '.';
     filesLastSig = '';
     closeFilePreview();
-    await syncIDEProject();
-    if (epoch !== projectOpenEpoch) return;
     await loadFilesList('.', false);
     if (epoch !== projectOpenEpoch) return;
     // Opening a project prepares the workbench only. Switching the conversation
     // here hijacked the chat the user was reading and started a fresh thread
     // under the new project, so the transcript now stays exactly where it is.
-    if (workbenchView === 'git') loadGitWorkbench();
     window.syncHeroWorkspace?.();
   } catch (err) {
-    addError(IexaI18n.t('files.openFailedPrefix') + (err.message || err));
+    if (epoch !== projectOpenEpoch) return;
+    const message = IexaI18n.t('files.openFailedPrefix') + (err.message || err);
+    if (document.getElementById('projectDialog')?.open) await window.IexaDialogs.alert(message);
+    else addError(message);
   }
 }
 
@@ -535,21 +333,18 @@ async function closeProject() {
   if (epoch !== projectOpenEpoch) return;
   projectRoot = null;
   projectName = null;
-  await syncIDEProject();
   filesCurrentPath = '.';
   filesLastSig = '';
-  gitStatusSignature = '';
-  gitLoadEpoch++;
-  switchWorkbenchView('files');
+  updateProjectSearch(true);
+  closeFilePreview();
   await loadProjectState();
   // Closing the project leaves the current conversation alone for the same
-  // reason opening one does: the sidebar is a file scope, not a chat switch.
+  // reason opening one does: the project card is a file scope, not a chat switch.
   window.syncHeroWorkspace?.();
 }
 
 async function loadFilesList(relPath, silent) {
   const list = document.getElementById('filesList');
-  const pathEl = document.getElementById('filesPath');
   const title = document.getElementById('filesPanelTitle');
   const refreshBtn = document.getElementById('filesRefreshBtn');
   const closeProj = document.getElementById('filesCloseProjectBtn');
@@ -560,40 +355,36 @@ async function loadFilesList(relPath, silent) {
     return;
   }
 
+  const listEpoch = silent ? filesListEpoch : ++filesListEpoch;
+  if (silent && (list.getAttribute('aria-busy') === 'true' || filesCurrentPath !== relPath)) return;
   const target = relPath == null ? filesCurrentPath : relPath;
   const expectedRoot = projectRoot;
   const expectedEpoch = projectOpenEpoch;
+  list.setAttribute('aria-busy', 'true');
   try {
     if (!silent) list.innerHTML = '<div class="files-empty">' + IexaI18n.t('files.loading') + '</div>';
     const resp = await fetch(`${API_BASE}/api/fs/list?path=${encodeURIComponent(target)}`);
     const data = await resp.json();
-    if (expectedEpoch !== projectOpenEpoch || projectRoot !== expectedRoot) return;
+    if (listEpoch !== filesListEpoch || expectedEpoch !== projectOpenEpoch || projectRoot !== expectedRoot) return;
     if (!resp.ok) throw new Error(data.error || IexaI18n.t('files.loadFailed'));
 
     if (data.empty || !data.root) {
       projectRoot = null;
-      void syncIDEProject();
       showFilesEmpty(projectRecent);
       return;
     }
 
     const rootChanged = String(projectRoot || '').toLowerCase() !== String(data.root).toLowerCase();
     projectRoot = data.root;
-    if (rootChanged) void syncIDEProject();
+    if (rootChanged) { closeFilePreview(); updateProjectSearch(true); }
     projectName = data.name || projectName;
     filesCurrentPath = data.path || '.';
 
     if (title) {
+      title.removeAttribute('data-i18n');
       title.textContent = projectName || IexaI18n.t('ui.43');
       title.title = data.root || projectRoot || projectName || IexaI18n.t('ui.43');
       title.setAttribute('aria-label', `${projectName || IexaI18n.t('ui.43')}：${data.root || projectRoot || ''}`);
-    }
-    // The project name already identifies the root. Keep the absolute path available
-    // as a tooltip and only render breadcrumbs after entering a child directory.
-    if (pathEl) {
-      pathEl.style.display = 'none';
-      pathEl.textContent = data.root || projectRoot || '';
-      pathEl.title = data.root || projectRoot || '';
     }
     if (refreshBtn) refreshBtn.style.display = 'flex';
     if (closeProj) closeProj.style.display = 'flex';
@@ -640,96 +431,128 @@ async function loadFilesList(relPath, silent) {
           loadFilesList(p);
         } else {
           await openFilePreview(p);
-          list.querySelectorAll('.files-item').forEach((b) => b.classList.remove('active'));
-          btn.classList.add('active');
         }
       });
     });
   } catch (err) {
-    if (expectedEpoch === projectOpenEpoch && expectedRoot === projectRoot && !silent) list.innerHTML = `<div class="files-empty">${IexaI18n.t('files.loadFailedPrefix')}${escapeHtml(err.message || String(err))}</div>`;
+    if (listEpoch === filesListEpoch && expectedEpoch === projectOpenEpoch && expectedRoot === projectRoot && !silent) list.innerHTML = `<div class="files-empty">${IexaI18n.t('files.loadFailedPrefix')}${escapeHtml(err.message || String(err))}</div>`;
+  } finally {
+    if (listEpoch === filesListEpoch) list.removeAttribute('aria-busy');
   }
 }
 
-async function openFilePreview(relPath) {
-  if (isHtmlFilePath(relPath) && openHtmlPreview(relPath)) return;
-  const box = document.getElementById('filesPreview');
-  const nameEl = document.getElementById('filesPreviewName');
-  const bodyEl = document.getElementById('filesPreviewBody');
-  if (!box || !bodyEl || !projectRoot) return;
-  // Reaching this from a chat card must not open a panel the user has hidden.
-  if (document.body.classList.contains('right-panel-hidden')) {
-    document.getElementById('rightPanelToggle')?.click();
+async function openFilePreview(relPath, lineNumber) {
+  const dialog = document.getElementById('projectDialog');
+  if (isHtmlFilePath(relPath) && openHtmlPreview(relPath)) {
+    // The live HTML viewer has its own full-window overlay, outside the modal.
+    if (dialog?.open) dialog.close();
+    return;
   }
+  const box = document.getElementById('filesPreview');
+  if (!box || !projectRoot || !dialog) return;
+  if (!dialog.open) document.getElementById('shellOpenProject').click();
+  if (!dialog.open) return;
+  const epoch = ++filePreviewEpoch;
+  const root = projectRoot;
+  const current = () => dialog.open && epoch === filePreviewEpoch && root === projectRoot;
+  filesSelectedPath = relPath;
+  document.querySelectorAll('#filesList .files-item').forEach(item => {
+    item.classList.toggle('active', item.dataset.path === relPath);
+  });
+  // CodePreview replaces its frame. Recreate the simple frame for the next
+  // image, loading state or read error, including after closing a code file.
+  box.replaceChildren(document.getElementById('filePreviewTemplate').content.cloneNode(true));
+  box.onkeydown = null;
+  box.dataset.open = 'true';
+  box.style.display = 'flex';
+  const name = relPath.split('/').pop() || relPath;
+  const body = box.querySelector('#filesPreviewBody');
+  box.querySelector('#filesPreviewName').textContent = name;
+  box.querySelector('#filesPreviewClose').addEventListener('click', closeFilePreview);
+  if (/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(relPath)) {
+    const image = new Image();
+    image.className = 'files-preview-image';
+    image.alt = relPath;
+    image.src = API_BASE + '/api/fs/raw?path=' + encodeURIComponent(relPath);
+    body.append(image);
+    return;
+  }
+  body.textContent = IexaI18n.t('files.loading');
   try {
-    filesSelectedPath = relPath;
-    const ext = (relPath.split('.').pop() || '').toLowerCase();
-    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'].includes(ext)) {
-      box.dataset.open = 'true';
-      box.style.display = 'flex';
-      if (nameEl) nameEl.textContent = relPath.split('/').pop() || relPath;
-      bodyEl.innerHTML = `<img class="files-preview-image" src="${API_BASE}/api/fs/raw?path=${encodeURIComponent(relPath)}" alt="${escapeHtml(relPath)}">`;
-      return;
-    }
-    const resp = await fetch(`${API_BASE}/api/fs/read?path=${encodeURIComponent(relPath)}`);
+    const resp = await fetch(API_BASE + '/api/fs/read?path=' + encodeURIComponent(relPath));
     const data = await resp.json();
+    if (!current()) return;
     if (!resp.ok) throw new Error(data.error || IexaI18n.t('files.readFailed'));
-    box.dataset.open = 'true';
-    box.style.display = 'flex';
-    const name = data.name || relPath.split('/').pop() || relPath;
     if (window.IexaCodePreview) {
       window.IexaCodePreview.open({
-        path: relPath,
-        absolute: projectRoot ? `${projectRoot}/${relPath}`.replace(/\/+/g, '/') : '',
-        name,
-        content: data.content || '',
+        path: relPath, absolute: (root + '/' + relPath).replace(/\/+/g, '/'),
+        name: data.name || name, content: data.content || '',
       });
-      return;
-    }
-    if (nameEl) nameEl.textContent = name;
-    bodyEl.textContent = data.content || '';
+      if (Number.isInteger(lineNumber) && lineNumber > 0) {
+        const row = box.querySelector('.code-preview-body')?.children[lineNumber - 1];
+        row?.classList.add('search-match');
+        row?.scrollIntoView({ block: 'center', inline: 'nearest' });
+      }
+    } else body.textContent = data.content || '';
   } catch (err) {
-    box.dataset.open = 'true';
-    box.style.display = 'flex';
-    if (nameEl) nameEl.textContent = relPath;
-    bodyEl.textContent = IexaI18n.t('files.previewFailedPrefix') + (err.message || err);
+    if (current()) body.textContent = IexaI18n.t('files.previewFailedPrefix') + (err.message || err);
   }
 }
 
 function closeFilePreview() {
+  ++filePreviewEpoch;
   const box = document.getElementById('filesPreview');
-  if (box) { box.dataset.open = 'false'; box.style.display = 'none'; }
+  if (box) {
+    box.dataset.open = 'false';
+    box.style.display = 'none';
+    box.replaceChildren();
+  }
   filesSelectedPath = '';
-  document.querySelectorAll('.files-item.active').forEach((b) => b.classList.remove('active'));
+  document.querySelectorAll('#filesList .files-item.active').forEach(item => item.classList.remove('active'));
 }
 
 function initFilesPanel() {
   installPluginWorkspaceBridge();
-  window.IexaIDE?.init();
-  document.querySelectorAll('.workbench-tab').forEach((button) => {
-    button.addEventListener('click', () => switchWorkbenchView(button.dataset.workbenchView));
-  });
+  const dialog = document.getElementById('projectDialog');
   const searchInput = document.getElementById('workspaceSearchInput');
-  if (searchInput) {
-    searchInput.addEventListener('input', () => {
-      if (workspaceSearchTimer) clearTimeout(workspaceSearchTimer);
-      workspaceSearchTimer = setTimeout(() => searchWorkspaceText(searchInput.value), 220);
-    });
-  }
+  searchInput.addEventListener('input', () => {
+    closeFilePreview();
+    updateProjectSearch();
+  });
+  bindWorkspaceDialog(dialog, () => {
+    refreshFilesPanelSoft();
+    if (!matchMedia('(max-width: 760px)').matches && projectRoot) searchInput.focus();
+    clearInterval(filesPollTimer);
+    filesPollTimer = setInterval(refreshFilesPanelSoft, 4000);
+  }, () => {
+    clearInterval(filesPollTimer);
+    closeFilePreview();
+    updateProjectSearch(true);
+    dismissFilesMenu();
+  });
+  dialog.addEventListener('cancel', event => {
+    if (contextTarget) { event.preventDefault(); dismissFilesMenu(); }
+    else if (filesSelectedPath) { event.preventDefault(); closeFilePreview(); }
+  });
   const openBtn = document.getElementById('filesOpenBtn');
   if (openBtn) openBtn.addEventListener('click', openProjectPicker);
   const refreshBtn = document.getElementById('filesRefreshBtn');
   if (refreshBtn) refreshBtn.addEventListener('click', () => {
-    if (projectRoot) loadFilesList(filesCurrentPath);
+    if (searchInput.value.trim()) updateProjectSearch();
+    else if (projectRoot) loadFilesList(filesCurrentPath);
   });
   const closeProj = document.getElementById('filesCloseProjectBtn');
   if (closeProj) closeProj.addEventListener('click', closeProject);
-  const closeBtn = document.getElementById('filesPreviewClose');
-  if (closeBtn) closeBtn.addEventListener('click', closeFilePreview);
-
   // Context menu: right-click on files list items
   const filesList = document.getElementById('filesList');
   const contextMenu = document.getElementById('filesContextMenu');
   let contextTarget = null;
+  function dismissFilesMenu() {
+    contextMenu.style.display = 'none';
+    contextTarget = null;
+  }
+  filesList.addEventListener('scroll', dismissFilesMenu);
+  window.addEventListener('resize', dismissFilesMenu);
 
   if (filesList) {
     filesList.addEventListener('contextmenu', (e) => {
@@ -738,8 +561,9 @@ function initFilesPanel() {
       e.preventDefault();
       contextTarget = btn;
       contextMenu.style.display = 'flex';
-      contextMenu.style.left = e.clientX + 'px';
-      contextMenu.style.top = e.clientY + 'px';
+      const rect = dialog.getBoundingClientRect();
+      contextMenu.style.left = Math.max(4, Math.min(e.clientX - rect.left, dialog.clientWidth - contextMenu.offsetWidth - 4)) + 'px';
+      contextMenu.style.top = Math.max(4, Math.min(e.clientY - rect.top, dialog.clientHeight - contextMenu.offsetHeight - 4)) + 'px';
     });
   }
 
@@ -774,10 +598,10 @@ function initFilesPanel() {
         } catch {
           const ta = document.createElement('textarea');
           ta.value = path;
-          document.body.appendChild(ta);
+          dialog.appendChild(ta);
           ta.select();
           document.execCommand('copy');
-          document.body.removeChild(ta);
+          ta.remove();
         }
       } else if (action === 'copy-path') {
         const fullPath = projectRoot ? projectRoot.replace(/\\/g, '/') + '/' + path : path;
@@ -786,33 +610,25 @@ function initFilesPanel() {
         } catch {
           const ta = document.createElement('textarea');
           ta.value = fullPath;
-          document.body.appendChild(ta);
+          dialog.appendChild(ta);
           ta.select();
           document.execCommand('copy');
-          document.body.removeChild(ta);
+          ta.remove();
         }
       }
       contextTarget = null;
     });
 
-    // Close menu on click outside
-    document.addEventListener('click', (e) => {
-      if (!e.target.closest('.files-context-menu')) {
-        contextMenu.style.display = 'none';
-        contextTarget = null;
-      }
+    dialog.addEventListener('click', event => {
+      if (!event.target.closest('.files-context-menu')) dismissFilesMenu();
     });
   }
-
-  if (filesPollTimer) clearInterval(filesPollTimer);
-  filesPollTimer = setInterval(() => {
-    if (projectRoot) loadFilesList(filesCurrentPath, true);
-    if (projectRoot && workbenchView === 'git') loadGitWorkbench();
-  }, 4000);
 }
 
 function refreshFilesPanelSoft() {
-  if (projectRoot) loadFilesList(filesCurrentPath, true).catch(() => {});
+  if (projectRoot && document.getElementById('projectDialog')?.open && !document.getElementById('filesList').hidden) {
+    loadFilesList(filesCurrentPath, true).catch(() => {});
+  }
 }
 
 // Other surfaces (the transcript's file cards, the tool rows) open a file by

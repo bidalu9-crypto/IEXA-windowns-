@@ -24,16 +24,44 @@ let profilesCache = [];
 let activeProfileId = '';
 
 async function fetchProfiles() {
+  // A profile fetch started during a PUT may return the old level even after
+  // the save has finished. Accept snapshots only across a quiet interval.
+  const thinkingRevision = thinkingSavePending ? null : thinkingLevelSaveRevision;
   const resp = await fetch(`${API_BASE}/api/profiles`);
   const data = await resp.json();
   profilesCache = data.profiles || [];
   const uaInput = document.getElementById('profileEditorUserAgent');
   if (uaInput && data.defaultUserAgent) uaInput.placeholder = data.defaultUserAgent;
+  const proxyInput = document.getElementById('profileEditorProxy');
+  if (proxyInput) {
+    if (document.activeElement !== proxyInput) proxyInput.value = data.proxy || '';
+    if (proxyInput.dataset.bound !== '1') {
+      proxyInput.dataset.bound = '1';
+      // 代理是全局设置，单独保存：改完立刻生效，不需要重启，也不用重存模型档案。
+      proxyInput.addEventListener('change', async () => {
+        try {
+          const response = await fetch(`${API_BASE}/api/proxy`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ proxy: proxyInput.value.trim() }),
+          });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(result.error || '保存代理失败');
+          proxyInput.value = result.configured || '';
+          proxyInput.title = result.effective ? `生效：${result.effective}` : '直连';
+          if (typeof addError === 'function') addError(`网络代理：${result.effective || '直连'}`);
+        } catch (error) {
+          if (typeof addError === 'function') addError(error?.message || String(error));
+        }
+      });
+    }
+  }
   activeProfileId = data.activeProfileId || '';
-  if (data.thinkingLevel) {
-    currentThinkingLevel = normalizeThinkingLevel(data.thinkingLevel);
-    try { localStorage.setItem('iexa-thinking-level', currentThinkingLevel); } catch (e) {}
-    applyThinkingLevelUI(currentThinkingLevel);
+  if (data.thinkingLevel && thinkingRevision === thinkingLevelSaveRevision) {
+    thinkingPreference = normalizeThinkingLevel(data.thinkingLevel);
+    try { localStorage.setItem('iexa-thinking-level', thinkingPreference); } catch (e) {}
+    if (thinkingPreference !== 'ultra') followThinkingMax = false;
+    renderThinkingPreference();
   }
   if (data.contextCompactionLimit !== undefined && data.contextCompactionLimit !== null) {
     currentContextCompactionLimit = normalizeContextCompactionLimit(data.contextCompactionLimit);
@@ -45,39 +73,105 @@ async function fetchProfiles() {
   return data;
 }
 
-// ---- Thinking Level (iOS-style capsule) ----
+// ---- Reasoning picker ----
 let modelSelectorProfiles = [];
 
 function normalizeThinkingLevel(v) {
   const id = String(v || '').toLowerCase();
-  return THINKING_LEVELS[id] ? id : 'medium';
+  return THINKING_LEVEL_ORDER.includes(id) ? id : 'medium';
 }
 
 const THINKING_LEVEL_ORDER = ['off', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 let thinkingLevelSaveQueue = Promise.resolve();
 let thinkingLevelSaveRevision = 0;
+let thinkingSavePending = false;
+// Keep the requested preference separate from currentThinkingLevel, which
+// describes what the visible session's provider can actually receive.
+let thinkingPreference;
+let followThinkingMax = false;
+
+// Mirror ModelCapabilities for gateway aliases and older profile responses.
+function claudeThinkingCapForProfile(profile) {
+  const id = String(profile?.model || '').toLowerCase().replace(/[._\s]/g, '-');
+  const isClaude = /claude|anthropic/.test(id) || /^(?:anthropic|claude)$/i.test(profile?.provider);
+  if (!isClaude) return undefined;
+  // Claude models support thinking across the family, including Haiku/Fable.
+  return 'max';
+}
 
 function thinkingMaxLevelForModel(profile) {
   if (!profile || !profile.model) return 'xhigh';
+  const claude = claudeThinkingCapForProfile(profile);
+  if (claude) return claude;
   const model = String(profile.model).toLowerCase().replace(/[._]/g, '-');
-  // Resolve GPT family locally before trusting cached/server capability metadata;
-  // older running backends may still report "off" for newly supported GPT-6 ids.
-  if (/(?:^|[/:-])gpt-(?:6|[7-9]|[1-9][0-9]+)(?:-[a-z0-9]+)*(?:$|[/:-])/.test(model) && !/(?:^|[/:-])gpt-6-(?:chat|mini|nano|codex)(?:$|[/:-])/.test(model)) return 'max';
-  if (/(?:^|[/:-])gpt-5(?:-[0-9]+)?(?:$|[/:-])/.test(model) && !/(?:^|[/:-])gpt-5-(?:chat|mini|nano|codex|1|2)(?:$|[/:-])/.test(model)) return 'xhigh';
-  // DeepSeek V4 is the only DeepSeek generation whose gateway takes a level
-  // (low/medium collapse to high, everything above to max), so an older
-  // running backend cannot hide the top steps behind its own cap.
-  if (model.includes('deepseek-v4')) return 'max';
-  if (profile && THINKING_LEVEL_ORDER.includes(profile.maxThinkingLevel)) return profile.maxThinkingLevel;
+  // Older servers may omit the V4 ceiling despite supporting its max step.
+  if (model.includes('deepseek-v4')) return 'high';
+  if (THINKING_LEVEL_ORDER.includes(profile.maxThinkingLevel)) return profile.maxThinkingLevel;
   const provider = String(profile.provider || '').toLowerCase();
   if (/mimo|agnes|seed-|bytedance-seed|doubao/.test(model)) return 'high';
-  if (/claude-opus-4/.test(model)) return 'max';
-  if (/(?:^|[/:-])gpt-(?:6|[7-9]|[1-9][0-9]+)(?:-[a-z0-9]+)*(?:$|[/:-])/.test(model) && !/(?:^|[/:-])gpt-(?:6)-(?:chat|mini|nano|codex)(?:$|[/:-])/.test(model)) return 'max';
-  if (/(?:^|[/:-])gpt-5(?:-[0-9]+)?(?:$|[/:-])/.test(model) && !/(?:^|[/:-])gpt-5-(?:chat|mini|nano|codex|1|2)(?:$|[/:-])/.test(model)) return 'xhigh';
+  // GPT 的顶档统一叫 Ultra：它和网关的 max 是同一个值，界面只留一个名字。
+  if (/(?:^|[/:-])gpt-?(?:[5-9]|[1-9][0-9]+)(?:$|[/:-])/.test(model) || /(?:^|-)o[1-9](?:-|$)/.test(model)) return 'ultra';
   if (/(?:^|[/:-])glm-5-3-(?:flash|falsh)(?:$|[/:-])/.test(model)) return 'high';
-  if (/(?:^|[/:-])gpt-(?:5|6|[7-9]|[1-9][0-9]+)(?:-[a-z0-9]+)*(?:$|[/:-])/.test(model) && !/(?:^|[/:-])gpt-(?:5|6)-(?:chat|mini|nano|codex)(?:$|[/:-])/.test(model)) return /(?:^|[/:-])gpt-6(?:-|$)/.test(model) ? 'max' : 'xhigh';
   if (/o[1-9]|deepseek|reason|thinking|\br1\b|qwq|grok/.test(model) || provider === 'deepseek' || provider === 'xai') return 'xhigh';
   return 'off';
+}
+
+/**
+ * 这个模型真正可选的档位，一项对应一个线上值。
+ *
+ * 以前滑块的范围是「全局 ORDER 按 maxThinkingLevel 切片」，于是出现两种谎：
+ * 有的档位选得出来但请求里被折成别的值（DeepSeek 的 high 发 medium、GPT 的
+ * xhigh 发 high），有的档位模型明明收却因为封顶设低了而根本不出现。现在服务端
+ * 直接下发 thinkingLevels，一项一值；老服务端只给封顶，就退回「上限前缀」。
+ */
+function thinkingLevelsForProfile(profile) {
+  const wire = thinkingWireForModel(profile);
+  if (wire === 'unsupported') return ['off'];
+  if (wire === 'model-decides') return ['off', 'low', 'medium', 'high'];
+  const claude = claudeThinkingCapForProfile(profile);
+  if (claude) return THINKING_LEVEL_ORDER.slice(0, THINKING_LEVEL_ORDER.indexOf(claude) + 1);
+  if (Array.isArray(profile?.thinkingLevels) && profile.thinkingLevels.length) {
+    const list = profile.thinkingLevels.filter(level => THINKING_LEVEL_ORDER.includes(level));
+    if (list.length) return list;
+  }
+  // 老服务端兜底：DeepSeek V4 的选择器固定四档，其余按封顶取前缀。
+  if (/deepseek[-._]v4/i.test(profile?.model || '')) return ['off', 'low', 'medium', 'high'];
+  const maxLevel = thinkingMaxLevelForModel(profile);
+  const maxIndex = THINKING_LEVEL_ORDER.indexOf(maxLevel);
+  if (maxIndex <= 0) return ['off'];
+  const ladder = THINKING_LEVEL_ORDER.slice(0, maxIndex + 1);
+  // max 与 ultra 是同一个线上值，只保留 Ultra。
+  return ladder.includes('max') ? ladder.filter(level => level !== 'max') : ladder;
+}
+
+/** 当前会话模型的档位列表，事件处理器和渲染共用同一份。 */
+function currentThinkingLevels() {
+  return thinkingLevelsForProfile(activeSessionProfile());
+}
+
+/** 把任意存下来的档位落到这个模型列表里最接近的一档（只向下，不向上）。 */
+function snapThinkingLevel(level, levels) {
+  const stored = normalizeThinkingLevel(level);
+  // max 和 ultra 是同一个线上值：存了 max 而列表用 Ultra 表示顶档（或反过来）
+  // 时落到 Ultra，而不是因为名字不同就降一级。
+  const alias = stored === 'max' ? 'ultra' : stored === 'ultra' ? 'max' : '';
+  const rank = Math.max(
+    THINKING_LEVEL_ORDER.indexOf(stored),
+    alias ? THINKING_LEVEL_ORDER.indexOf(alias) : -1,
+  );
+  let index = 0;
+  for (let i = 0; i < levels.length; i++) {
+    if (THINKING_LEVEL_ORDER.indexOf(levels[i]) <= rank) index = i;
+  }
+  return index;
+}
+
+/** Map a legacy recorded level onto the active model's visible ladder so an
+ * old DeepSeek V4 turn saved as xhigh/max reads as the "高" it equals today. */
+function thinkingLevelForDisplay(level) {
+  const levels = thinkingLevelsForProfile(activeSessionProfile());
+  const normalized = normalizeThinkingLevel(level);
+  return levels.includes(normalized) ? normalized : (levels[snapThinkingLevel(normalized, levels)] || normalized);
 }
 
 /**
@@ -86,7 +180,9 @@ function thinkingMaxLevelForModel(profile) {
  * picks its own depth, 'unsupported' means it has no reasoning mode at all.
  */
 function thinkingWireForModel(profile) {
-  if (!profile || !profile.model) return 'levels';
+  if (!profile || !profile.model) return 'unsupported';
+  const claude = claudeThinkingCapForProfile(profile);
+  if (claude) return claude === 'off' ? 'unsupported' : 'levels';
   const wire = profile.thinkingWire;
   if (wire === 'levels' || wire === 'model-decides' || wire === 'unsupported') return wire;
   const model = String(profile.model).toLowerCase().replace(/[._]/g, '-');
@@ -94,95 +190,113 @@ function thinkingWireForModel(profile) {
   if (provider === 'anthropic' || provider === 'gemini') return 'levels';
   if (model.includes('deepseek-v4')) return 'levels';
   if (/(?:^|[/:-])glm-5-3-(?:flash|falsh)(?:$|[/:-])/.test(model)) return 'levels';
-  if (/gpt-[5-9]|o[1-9]|reason|thinking|qwq|grok|(?:^|[/:-])r1(?:$|[/:-])/.test(model) || provider === 'xai') return 'levels';
   if (/(^|[/:-])deepseek-(?:chat|reasoner|r1)(?:[/:-]|$)/.test(model) || model.includes('deepseek') || provider === 'deepseek') return 'model-decides';
+  if (/gpt-?(?:[5-9]|[1-9][0-9]+)|o[1-9]|reason|thinking|qwq|grok|(?:^|[/:-])r1(?:$|[/:-])/.test(model) || provider === 'xai') return 'levels';
   return 'unsupported';
 }
 
-function applyThinkingLevelUI(level) {
-  currentThinkingLevel = normalizeThinkingLevel(level);
+function applyThinkingLevelUI(level, followMax = false) {
   const activeProfile = activeSessionProfile();
-  const maxLevel = thinkingMaxLevelForModel(activeProfile);
+  const wrap = document.getElementById('thinkingLevelWrap');
+  if (wrap) wrap.hidden = !activeProfile?.model;
   const wire = thinkingWireForModel(activeProfile);
+  const claudeCap = claudeThinkingCapForProfile(activeProfile);
+  const levels = thinkingLevelsForProfile(activeProfile);
+  const maxIndex = levels.length - 1;
+  const selected = snapThinkingLevel(level, levels);
+  currentThinkingLevel = levels[selected];
+  const atMax = wire === 'levels' && maxIndex > 0 && selected === maxIndex;
+  const continuous = atMax && followMax;
+  const isV4 = /deepseek[-._]v4/i.test(activeProfile?.model || '');
+  // 每个档位现在都有自己的名字和真实值，不再需要「滑到顶显示 Ultra」的伪装。
+  const actualLabel = IexaI18n.t(THINKING_LEVELS[currentThinkingLevel].labelKey);
   const levelLabel = wire === 'model-decides' ? IexaI18n.t('think.auto')
-    : wire === 'unsupported' ? IexaI18n.t('think.na')
-      : IexaI18n.t(THINKING_LEVELS[currentThinkingLevel].labelKey);
-  const maxIndex = THINKING_LEVEL_ORDER.indexOf(maxLevel);
-  const currentIndex = THINKING_LEVEL_ORDER.indexOf(currentThinkingLevel);
-  if (currentIndex > maxIndex) currentThinkingLevel = maxLevel;
+    : wire === 'unsupported' ? IexaI18n.t(claudeCap === 'off' ? 'think.off' : 'think.na')
+    : continuous ? IexaI18n.t('think.continuous')
+    : actualLabel;
   const btn = document.getElementById('thinkingLevelBtn');
   const label = document.getElementById('thinkingLevelLabel');
   const menu = document.getElementById('thinkingLevelMenu');
+  const detail = continuous ? IexaI18n.t('think.actualLevel', { level: actualLabel }) : '';
   if (label) label.textContent = levelLabel;
   if (btn) {
     btn.dataset.level = currentThinkingLevel;
-    btn.title = IexaI18n.t('think.levelTitle', { level: IexaI18n.t(THINKING_LEVELS[currentThinkingLevel].labelKey) });
-    btn.disabled = wire !== 'levels' || maxLevel === 'off';
+    btn.dataset.atMax = String(atMax);
+    btn.dataset.continuous = String(continuous);
+    btn.title = [IexaI18n.t('think.levelTitle', { level: levelLabel }), detail].filter(Boolean).join('\n');
+    btn.disabled = wire !== 'levels' || levels.length <= 1;
   }
-  if (menu) {
-    const slider = document.getElementById('thinkingLevelSlider');
-    const value = document.getElementById('thinkingSliderValue');
-    const ticks = document.getElementById('thinkingSliderTicks');
-    const track = document.getElementById('thinkingSliderTrack');
-    const selected = THINKING_LEVEL_ORDER.indexOf(currentThinkingLevel);
-    const note = document.getElementById('thinkingSliderNote');
-    if (note) {
-      const noteKey = wire === 'model-decides' ? 'think.noteAuto'
-        : wire === 'unsupported' ? 'think.noteUnsupported'
-          : /deepseek-v4/.test(String(activeProfile && activeProfile.model || '').toLowerCase()) ? 'think.noteV4'
-            : '';
-      note.textContent = noteKey ? IexaI18n.t(noteKey) : '';
-      note.hidden = !noteKey;
-    }
-    if (slider) {
-      slider.max = String(maxIndex); slider.value = String(selected); slider.disabled = maxIndex === 0 || wire !== 'levels';
-      slider.setAttribute('aria-valuetext', IexaI18n.t(THINKING_LEVELS[currentThinkingLevel].labelKey));
-    }
-    if (track) {
-      track.dataset.inert = String(wire !== 'levels');
-      track.style.setProperty('--thinking-fill', wire === 'levels' && maxIndex ? `${selected / maxIndex * 100}%` : '0%');
-    }
-    if (value) {
-      // The menu header names the same state as the chip: a inert control that
-      // still reads "高" would look like a level the provider receives.
-      value.textContent = levelLabel;
-      const chevron = document.createElement('span'); chevron.setAttribute('aria-hidden', 'true'); chevron.textContent = ' ›'; value.appendChild(chevron);
-    }
-    if (ticks) {
-      ticks.replaceChildren();
-      for (let i = 0; i <= maxIndex; i++) { const dot = document.createElement('span'); dot.className = i <= selected ? 'is-filled' : ''; ticks.appendChild(dot); }
-    }
-    // The top step is a different material: a violet shimmer with travelling
-    // sparks. Everything below it stays in the theme accent.
-    // Only a real, transmitted level can sit at the top of the scale. An inert
-    // control (model decides / no reasoning mode) keeps the plain material.
-    const atMax = wire === 'levels' && maxIndex > 0 && selected === maxIndex;
-    if (track) track.dataset.atMax = String(atMax);
-    menu.dataset.atMax = String(atMax);
-    if (btn) btn.dataset.atMax = String(atMax);
-    if (maxIndex === 0) setThinkingMenuOpen(false);
+  if (!menu || !btn) return;
+  menu.dataset.atMax = String(atMax);
+  menu.dataset.continuous = String(continuous);
+  const slider = document.getElementById('thinkingLevelSlider');
+  const value = document.getElementById('thinkingSliderValue');
+  const description = document.getElementById('thinkingSliderDescription');
+  const model = document.getElementById('thinkingSliderModel');
+  const infinity = document.getElementById('thinkingSliderInfinity');
+  const note = document.getElementById('thinkingSliderNote');
+  const track = document.getElementById('thinkingSliderTrack');
+  const ticks = document.getElementById('thinkingSliderTicks');
+  value.textContent = levelLabel;
+  value.title = detail;
+  description.hidden = continuous;
+  description.textContent = continuous ? '' : IexaI18n.t(THINKING_LEVELS[currentThinkingLevel].descKey);
+  model.hidden = !continuous;
+  model.disabled = !modelSelectorProfiles.length;
+  const modelName = activeProfile?.name || activeProfile?.model || IexaI18n.t(model.disabled ? 'model.none' : 'model.choose');
+  document.getElementById('thinkingSliderModelName').textContent = modelName;
+  model.title = modelName;
+  model.setAttribute('aria-label', IexaI18n.t('tip.selectModel') + ' · ' + modelName);
+  infinity.disabled = btn.disabled;
+  infinity.setAttribute('aria-pressed', String(continuous));
+  const noteKey = wire === 'model-decides' ? 'think.noteAuto'
+    : wire === 'unsupported' ? 'think.noteUnsupported' : isV4 ? 'think.noteV4' : '';
+  note.textContent = noteKey ? IexaI18n.t(noteKey) : '';
+  note.hidden = !noteKey;
+  slider.max = String(maxIndex);
+  slider.value = String(selected);
+  slider.disabled = maxIndex === 0 || wire !== 'levels';
+  slider.setAttribute('aria-valuetext', [levelLabel, detail].filter(Boolean).join(' · '));
+  track.dataset.atMax = String(atMax);
+  track.style.setProperty('--thinking-fill', String(maxIndex ? selected / maxIndex : 0));
+  if (ticks.childElementCount !== maxIndex + 1) {
+    ticks.replaceChildren(...Array.from({ length: maxIndex + 1 }, () => document.createElement('span')));
   }
+  for (let i = 0; i <= maxIndex; i++) ticks.children[i].classList.toggle('is-filled', i <= selected);
+  if (btn.disabled) setThinkingMenuOpen(false);
+}
+
+function renderThinkingPreference() {
+  applyThinkingLevelUI(thinkingPreference || currentThinkingLevel, followThinkingMax);
 }
 
 function setThinkingMenuOpen(open) {
   const btn = document.getElementById('thinkingLevelBtn'), menu = document.getElementById('thinkingLevelMenu');
   if (!btn || !menu) return;
+  if (open && btn.disabled) return;
   menu.style.display = open ? 'flex' : 'none';
   btn.classList.toggle('is-open', !!open); btn.setAttribute('aria-expanded', String(!!open));
   if (open) globalThis.IexaComposerMenu?.open('thinkingLevelMenu', 'thinkingLevelBtn');
 }
 
-async function setThinkingLevel(level, opts) {
-  opts = opts || {};
-  applyThinkingLevelUI(normalizeThinkingLevel(level));
-  const next = currentThinkingLevel;
-  try { localStorage.setItem('iexa-thinking-level', next); } catch { /* keep current UI usable */ }
+async function setThinkingLevel(level, opts = {}) {
+  // The existing API clamps 'ultra' to each provider's ceiling. Only an
+  // explicit infinity click opts this client into following that ceiling.
+  followThinkingMax = !!opts.followMax;
+  applyThinkingLevelUI(followThinkingMax ? 'ultra' : level, followThinkingMax);
+  const next = followThinkingMax ? 'ultra' : currentThinkingLevel;
+  thinkingPreference = next;
+  try {
+    localStorage.setItem('iexa-thinking-level', next);
+    localStorage.setItem('iexa-thinking-follow-max', String(followThinkingMax));
+  } catch { /* keep current UI usable */ }
   if (!opts.keepOpen) setThinkingMenuOpen(false);
   if (opts.skipSave) return;
   const revision = ++thinkingLevelSaveRevision;
+  thinkingSavePending = true;
   const feedback = document.getElementById('thinkingSliderFeedback');
   if (feedback) { feedback.hidden = true; feedback.textContent = ''; }
-  // Serialize rapid commits; the saved value is the model-clamped selection.
+  // Serialize rapid commits so a slow response cannot undo a later choice.
   thinkingLevelSaveQueue = thinkingLevelSaveQueue.catch(() => {}).then(async () => {
     const response = await fetch(API_BASE + '/api/thinking-level', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thinkingLevel: next }),
@@ -193,13 +307,21 @@ async function setThinkingLevel(level, opts) {
   catch (error) {
     if (revision === thinkingLevelSaveRevision && feedback) { feedback.textContent = IexaI18n.t('model.levelSaveFailed'); feedback.hidden = false; }
     console.warn('save thinking level failed', error);
+  } finally {
+    if (revision === thinkingLevelSaveRevision) thinkingSavePending = false;
   }
 }
 
 function initThinkingLevelControl() {
   const btn = document.getElementById('thinkingLevelBtn'), menu = document.getElementById('thinkingLevelMenu'), wrap = document.getElementById('thinkingLevelWrap');
   if (!btn || !menu || !wrap) return;
-  applyThinkingLevelUI(currentThinkingLevel);
+  thinkingPreference = currentThinkingLevel;
+  try { followThinkingMax = thinkingPreference === 'ultra' && localStorage.getItem('iexa-thinking-follow-max') === 'true'; } catch {}
+  renderThinkingPreference();
+  IexaI18n.onLocaleChange?.(() => {
+    // The static translation pass restores the placeholder on the model chip.
+    paintModelSelector({ profiles: modelSelectorProfiles, activeProfileId });
+  });
   btn.addEventListener('click', event => {
     event.preventDefault(); event.stopPropagation();
     const open = menu.style.display === 'none' || !menu.style.display;
@@ -208,10 +330,31 @@ function initThinkingLevelControl() {
   });
   const slider = document.getElementById('thinkingLevelSlider');
   slider?.addEventListener('input', () => {
-    const index = Math.max(0, Math.min(Number(slider.max), Number(slider.value)));
-    applyThinkingLevelUI(THINKING_LEVEL_ORDER[index]);
+    const levels = currentThinkingLevels();
+    const index = Math.max(0, Math.min(levels.length - 1, Number(slider.value)));
+    applyThinkingLevelUI(levels[index]);
   });
-  slider?.addEventListener('change', () => setThinkingLevel(THINKING_LEVEL_ORDER[Number(slider.value)], { keepOpen: true }));
+  slider?.addEventListener('change', () => {
+    const levels = currentThinkingLevels();
+    setThinkingLevel(levels[Math.max(0, Math.min(levels.length - 1, Number(slider.value)))], { keepOpen: true });
+  });
+  // The native value is already at max under ∞, so clicking that same step
+  // would otherwise fire no change event and leave the toggle latched.
+  slider?.addEventListener('click', () => {
+    if (!followThinkingMax) return;
+    const levels = currentThinkingLevels();
+    setThinkingLevel(levels[Math.max(0, Math.min(levels.length - 1, Number(slider.value)))], { keepOpen: true });
+  });
+  document.getElementById('thinkingSliderInfinity')?.addEventListener('click', () => {
+    const levels = currentThinkingLevels();
+    setThinkingLevel(levels[levels.length - 1], { keepOpen: true, followMax: !followThinkingMax });
+  });
+  document.getElementById('thinkingSliderModel')?.addEventListener('click', event => {
+    event.stopPropagation();
+    setThinkingMenuOpen(false);
+    setModelMenuOpen(true);
+    (document.querySelector('#modelSelectorList .is-active') || document.querySelector('#modelSelectorList button'))?.focus({ preventScroll: true });
+  });
   document.getElementById('thinkingSliderReset')?.addEventListener('click', () => setThinkingLevel('medium', { keepOpen: true }));
   document.addEventListener('click', event => { if (!wrap.contains(event.target)) setThinkingMenuOpen(false); });
   document.addEventListener('keydown', event => {
@@ -300,6 +443,12 @@ async function selectModelProfile(id) {
   } finally { if (typeof endSessionMutation === 'function') endSessionMutation(); }
 }
 
+// Match the bound model ID, including gateway names like openai/gpt-4o.
+// The same OpenAI-compatible provider can also serve unrelated models.
+function isChatGPTModel(model) {
+  return /(?:^|[/:])(?:chat[-_ ]?gpt(?=$|[ ._:0-9-])|gpt(?=$|[-_ ]?\d)|o[134]\b)/i.test(String(model || '').trim());
+}
+
 function paintModelSelector(data) {
   const btn = document.getElementById('modelSelector');
   const label = document.getElementById('modelSelectorLabel');
@@ -309,26 +458,32 @@ function paintModelSelector(data) {
   if (!btn || !label || !list) return;
 
   modelSelectorProfiles = data.profiles || [];
+  const active = activeSessionProfile();
+  const chat = document.querySelector('#view-chat .chat-container');
+  const isGPT = isChatGPTModel(active?.model);
+  const isDeepSeek = /(?:^|[^a-z0-9])deep[-_ ]?seek(?=$|[^a-z0-9]|[rv]?\d)/i.test(active?.model || '');
+  chat?.classList.toggle('has-chatgpt-background', isGPT);
+  chat?.classList.toggle('has-deepseek-background', !isGPT && isDeepSeek);
+  const group = document.getElementById('modelReasoning');
+  if (group) group.dataset.bound = String(!!active);
   list.innerHTML = '';
   if (!modelSelectorProfiles.length) {
     label.textContent = IexaI18n.t('model.none');
     btn.disabled = true;
     hint.textContent = IexaI18n.t('model.addInSettings');
+    syncFastModeUI();
+    renderThinkingPreference();
     return;
   }
 
   btn.disabled = false;
-  const session = sessionsCache.find((item) => item.id === visibleSessionId);
-  const binding = session?.modelBinding;
-  const active = session?.modelSelectionRequired ? null :
-    modelSelectorProfiles.find((profile) => profile.id === binding?.profileId);
   activeProfileId = data.activeProfileId || '';
   label.textContent = active ? active.name || (active.provider + '/' + active.model) : IexaI18n.t('model.choose');
   btn.title = active ? IexaI18n.t('model.sessionModel', { provider: active.provider, model: active.model }) : IexaI18n.t('model.choose');
   const routeName = active?.provider === 'anthropic' ? 'Messages' : active?.apiMode === 'responses' ? 'Responses' : 'Chat';
   hint.textContent = active ? IexaI18n.t('model.sessionMeta', { provider: active.provider, model: active.model, route: routeName }) : IexaI18n.t('model.choose');
   syncFastModeUI();
-  applyThinkingLevelUI(currentThinkingLevel);
+  renderThinkingPreference();
   document.dispatchEvent(new Event('token-calculator-profile-change'));
   document.dispatchEvent(new CustomEvent('iexa:active-profile', { detail: { id: active?.id || '', provider: active?.provider || '' } }));
 
@@ -377,7 +532,10 @@ function initModelSelectorControl() {
     if (!wrap.contains(e.target)) setModelMenuOpen(false);
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') setModelMenuOpen(false);
+    if (e.key === 'Escape' && btn.getAttribute('aria-expanded') === 'true') {
+      setModelMenuOpen(false);
+      btn.focus({ preventScroll: true });
+    }
   });
 }
 
@@ -389,7 +547,8 @@ function installPopoverHitGuard() {
   const POPOVERS = '.model-selector-menu, .thinking-level-menu, .context-compaction-menu, .permission-mode-menu, .files-context-menu, .text-context-menu, .slash-menu, .checkpoint-popover';
   const openPopoverAt = (x, y) => {
     for (const popover of document.querySelectorAll(POPOVERS)) {
-      if (!popover.getClientRects().length) continue;
+      // A closing panel can still be painted during its display transition.
+      if (popover.hidden || popover.style.display === 'none' || !popover.getClientRects().length) continue;
       if (getComputedStyle(popover).visibility === 'hidden') continue;
       const box = popover.getBoundingClientRect();
       if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) return popover;
@@ -799,12 +958,11 @@ async function renderProfileList() {
   }
 
   list.innerHTML = data.profiles.map(p => `
-    <div class="profile-card ${p.id === data.activeProfileId ? 'active' : ''}" data-ui-action="activateProfile" data-ui-arg="${escapeHtml(p.id)}">
+    <div class="profile-card">
       <span class="profile-avatar" aria-hidden="true">${IexaProviderLogos.markup(p.provider, p)}</span>
       <div class="profile-card-info">
         <div class="profile-card-title">
           <span class="profile-card-name">${escapeHtml(p.name)}</span>
-          ${p.id === data.activeProfileId ? IexaI18n.t('model.current') : ''}
         </div>
         <div class="profile-card-detail"><span class="profile-model">${escapeHtml(p.model)}</span></div>
         ${p.baseURL ? `<div class="profile-card-url">${escapeHtml(p.baseURL)}</div>` : ''}
@@ -818,18 +976,6 @@ async function renderProfileList() {
   `).join('');
 }
 
-async function activateProfile(id) {
-  await fetch(`${API_BASE}/api/profiles`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ activeProfileId: id }),
-  });
-  activeProfileId = id;
-  renderProfileList();
-  loadVisionProfileSetting();
-  refreshModelSelector();
-}
-
 async function deleteProfile(id) {
   if (!(await window.IexaDialogs.confirm(IexaI18n.t('model.deleteConfirm')))) return;
   await fetch(`${API_BASE}/api/profiles/${id}`, { method: 'DELETE' });
@@ -839,8 +985,62 @@ async function deleteProfile(id) {
 }
 
 // ---- Profile Editor ----
+let modelDiscoveryRequest = null;
+let savingModelProfile = false;
+
+function checkedProfileModels() {
+  return Array.from(document.querySelectorAll('#profileModelOptions input:checked'), input => ({
+    id: input.value,
+    contextWindow: Number(input.dataset.contextWindow) || undefined,
+    maxOutputTokens: Number(input.dataset.maxOutputTokens) || undefined,
+  }));
+}
+
+function syncProfileModelChoices() {
+  const picker = document.getElementById('profileEditorModelSelect');
+  const model = document.getElementById('profileEditorModel');
+  const choices = checkedProfileModels();
+  const count = choices.length;
+  const batch = count > 1;
+  // A manual ID is a fallback, never an extra model in the batch.
+  if (count) {
+    if (!Object.hasOwn(picker.dataset, 'manualId')) picker.dataset.manualId = model.value;
+    model.value = choices.map(choice => choice.id).join(', ');
+  } else if (Object.hasOwn(picker.dataset, 'manualId')) {
+    model.value = picker.dataset.manualId;
+    delete picker.dataset.manualId;
+  }
+  model.readOnly = batch;
+  document.getElementById('profileEditorName').disabled = batch;
+  document.getElementById('profileModelCount').textContent = IexaI18n.t('model.picked', { count });
+  document.getElementById('profileModelClear').disabled = !count;
+  document.getElementById('profileEditorSave').textContent = batch
+    ? IexaI18n.t('model.addPicked', { count }) : IexaI18n.t('ui.120');
+  if (!picker.hidden) {
+    document.getElementById('fetchModelsHint').textContent = batch ? IexaI18n.t('model.batchHint')
+      : IexaI18n.t('model.found', { count: document.getElementById('profileModelOptions').childElementCount });
+  }
+}
+
+function resetProfileModelChoices() {
+  modelDiscoveryRequest?.abort();
+  modelDiscoveryRequest = null;
+  const picker = document.getElementById('profileEditorModelSelect');
+  picker.hidden = true;
+  picker.open = false;
+  document.getElementById('profileModelOptions').replaceChildren();
+  document.getElementById('profileModelNoMatches').hidden = true;
+  document.getElementById('profileModelFilter').value = '';
+  document.getElementById('fetchModelsBtn').disabled = false;
+  document.getElementById('fetchModelsHint').textContent = '';
+  syncProfileModelChoices();
+}
+
 function showProfileEditor(profile) {
+  resetProfileModelChoices();
   const overlay = document.getElementById('profileEditorOverlay');
+  const shell = document.querySelector('.workbench-shell');
+  if (shell && overlay.parentElement !== shell) shell.appendChild(overlay);
   document.getElementById('profileEditorTitle').textContent = profile ? IexaI18n.t('model.editTitle') : IexaI18n.t('model.addTitle');
   document.getElementById('profileEditorId').value = profile ? profile.id : '';
   document.getElementById('profileEditorName').value = profile ? profile.name : '';
@@ -858,14 +1058,14 @@ function showProfileEditor(profile) {
   document.getElementById('profileEditorUserAgent').value = profile?.userAgent || '';
   document.getElementById('profileEditorFastMode').checked = !!(profile && profile.fastModeSupported);
   document.getElementById('profileEditorApiMode').value = profile?.apiMode === 'responses' ? 'responses' : 'chat_completions';
-  document.getElementById('profileEditorModelSelect').style.display = 'none';
-  document.getElementById('profileEditorModelSelect').innerHTML = '';
-  document.getElementById('fetchModelsHint').textContent = '';
   overlay.style.display = 'flex';
+  overlay.querySelector('.profile-editor-body').scrollTop = 0;
   updateEditorPlaceholders();
 }
 
 function hideProfileEditor() {
+  if (savingModelProfile) return;
+  resetProfileModelChoices();
   document.getElementById('profileEditorOverlay').style.display = 'none';
 }
 
@@ -920,57 +1120,68 @@ async function fetchModels() {
     return;
   }
 
+  if (savingModelProfile || modelDiscoveryRequest) return;
+  const request = new AbortController();
+  modelDiscoveryRequest = request;
   hint.textContent = IexaI18n.t('model.fetching');
   btn.disabled = true;
-  select.style.display = 'none';
-  select.innerHTML = '';
   try {
     const resp = await fetch(`${API_BASE}/api/profiles/fetch-models`, {
+      signal: request.signal,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ baseURL, apiKey, profileId, provider: document.getElementById('profileEditorProvider').value, userAgent: document.getElementById('profileEditorUserAgent').value }),
     });
     const data = await resp.json();
-    if (!resp.ok) {
-      hint.textContent = data.error || IexaI18n.t('model.fetchFailed');
-      return;
+    if (request.signal.aborted) return;
+    if (!resp.ok) throw new Error(data.error || IexaI18n.t('model.fetchFailed'));
+    const previous = new Set(checkedProfileModels().map(item => item.id));
+    const seen = new Set();
+    const rows = document.createDocumentFragment();
+    for (const item of data.models || []) {
+      const id = (typeof item === 'string' ? item : item?.id)?.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const row = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = id;
+      input.checked = previous.has(id);
+      if (item.contextWindow > 0) input.dataset.contextWindow = String(item.contextWindow);
+      if (item.maxOutputTokens > 0) input.dataset.maxOutputTokens = String(item.maxOutputTokens);
+      const context = input.dataset.contextWindow;
+      row.append(input, context ? `${id} (${formatContextTokensForDisplay(Number(context))})` : id);
+      rows.appendChild(row);
     }
-    // Models can be strings or objects { id, contextWindow?, maxOutputTokens? }
-    const modelList = data.models.map(m => {
-      if (typeof m === 'string') return { id: m };
-      return { id: m.id, contextWindow: m.contextWindow };
-    });
-    select.innerHTML = IexaI18n.t('model.chooseModel') +
-      modelList.map(m => {
-        const label = m.contextWindow ? m.id + '  (' + formatContextTokensForDisplay(m.contextWindow) + ')' : m.id;
-        const contextWindow = m.contextWindow || '';
-        return `<option value="${escapeHtml(m.id)}" data-context-window="${escapeHtml(String(contextWindow))}">${escapeHtml(label)}</option>`;
-      }).join('');
-    select.style.display = 'block';
-    hint.textContent = IexaI18n.t('model.found', { count: modelList.length });
+    if (!seen.size) throw new Error(IexaI18n.t('model.noMatches'));
+    const options = document.getElementById('profileModelOptions');
+    options.replaceChildren(rows);
+    document.getElementById('profileModelFilter').value = '';
+    document.getElementById('profileModelNoMatches').hidden = true;
+    select.hidden = false;
+    select.open = true;
+    options.scrollTop = 0;
+    syncProfileModelChoices();
+    select.scrollIntoView({ block: 'nearest' });
   } catch (err) {
-    hint.textContent = IexaI18n.t('model.fetchFailedDetail') + err.message;
+    if (!request.signal.aborted) hint.textContent = IexaI18n.t('model.fetchFailedDetail') + err.message + ' ' + IexaI18n.t('model.manualId');
   } finally {
-    btn.disabled = false;
+    if (modelDiscoveryRequest === request) {
+      modelDiscoveryRequest = null;
+      btn.disabled = false;
+    }
   }
 }
 
 async function saveProfile() {
+  if (savingModelProfile) return;
   const id = document.getElementById('profileEditorId').value;
-  // The ID stays in value; metadata is kept separately to avoid invalid HTML characters.
-  const modelSelect = document.getElementById('profileEditorModelSelect');
-  let profileModel = document.getElementById('profileEditorModel').value.trim();
-  let contextWindow = undefined;
-  if (modelSelect && modelSelect.value && profileModel === modelSelect.value) {
-    const selectedOption = modelSelect.selectedOptions[0];
-    const cw = Number(selectedOption?.dataset.contextWindow);
-    if (Number.isFinite(cw) && cw > 0) contextWindow = cw;
-  }
+  const models = checkedProfileModels();
+  const batch = models.length > 1;
+  const model = models[0]?.id || document.getElementById('profileEditorModel').value.trim();
+  if (!model) return window.IexaDialogs.alert(IexaI18n.t('model.needModelId'));
   const profile = {
-    id: id || undefined,
-    name: document.getElementById('profileEditorName').value.trim(),
     provider: document.getElementById('profileEditorProvider').value,
-    model: profileModel,
     visionCapability: document.getElementById('profileEditorVisionCapability').value,
     tokenPrice: (() => {
       const input = document.getElementById('profileEditorPriceInput').value.trim();
@@ -986,30 +1197,45 @@ async function saveProfile() {
     apiKey: document.getElementById('profileEditorApiKey').value.trim(),
     baseURL: document.getElementById('profileEditorBaseURL').value.trim(),
     userAgent: document.getElementById('profileEditorUserAgent').value,
-    contextWindow: contextWindow,
     fastModeSupported: !!document.getElementById('profileEditorFastMode').checked,
     apiMode: document.getElementById('profileEditorProvider').value === 'anthropic' ? 'anthropic_messages'
       : document.getElementById('profileEditorApiMode').value === 'responses' ? 'responses' : 'chat_completions',
   };
 
-  if (!profile.name) profile.name = profile.model || IexaI18n.t('model.untitled');
-  if (!profile.model) { (await window.IexaDialogs.alert(IexaI18n.t('model.needModelId'))); return; }
-
-  const response = await fetch(`${API_BASE}/api/profiles`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(profile),
-  });
-
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-    await window.IexaDialogs.alert(error.error || IexaI18n.t('model.saveProfileFailed'));
+  const payload = batch ? { profile, models, sourceProfileId: id || undefined } : {
+    ...profile, id: id || undefined, model,
+    name: document.getElementById('profileEditorName').value.trim() || model,
+    contextWindow: models[0]?.contextWindow,
+    maxOutputTokens: models[0]?.maxOutputTokens,
+  };
+  // Keep the overlay intercepting clicks while its form is locked.
+  const editor = document.querySelector('#profileEditorOverlay .profile-editor');
+  const save = document.getElementById('profileEditorSave');
+  savingModelProfile = true;
+  save.disabled = true;
+  editor.inert = true;
+  let result;
+  try {
+    const response = await fetch(`${API_BASE}/api/profiles${batch ? '/batch' : ''}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok) throw new Error(result.error || IexaI18n.t('model.saveProfileFailed'));
+  } catch (error) {
+    await window.IexaDialogs.alert(error.message || IexaI18n.t('model.saveProfileFailed'));
     return;
+  } finally {
+    editor.inert = false;
+    save.disabled = false;
+    savingModelProfile = false;
   }
   hideProfileEditor();
   renderProfileList();
   loadVisionProfileSetting();
   refreshModelSelector();
+  if (batch && result.skipped) await window.IexaDialogs.alert(IexaI18n.t('model.batchResult', result));
 }
 
 // Every listener this module owns is installed from here, never at load time.
@@ -1022,6 +1248,48 @@ function initModelProfilesModule() {
   if (fastModeBtn) fastModeBtn.addEventListener('click', () => toggleFastMode().catch((error) => addError(error?.message || String(error))));
   initThinkingLevelControl();
   initContextCompactionControl();
-  // Provider change → update model placeholder
+  const options = document.getElementById('profileModelOptions');
+  if (options) {
+    options.addEventListener('change', syncProfileModelChoices);
+    const clear = () => {
+      for (const box of options.querySelectorAll('input:checked')) box.checked = false;
+      syncProfileModelChoices();
+    };
+    document.getElementById('profileModelClear').addEventListener('click', clear);
+    document.getElementById('profileEditorModel').addEventListener('input', () => {
+      const picker = document.getElementById('profileEditorModelSelect');
+      if (!Object.hasOwn(picker.dataset, 'manualId')) return;
+      delete picker.dataset.manualId;
+      clear();
+    });
+    document.getElementById('profileModelFilter').addEventListener('input', event => {
+      const query = event.target.value.trim().toLowerCase();
+      let matches = 0;
+      for (const row of options.children) {
+        row.hidden = !row.firstElementChild.value.toLowerCase().includes(query);
+        if (!row.hidden) matches++;
+      }
+      options.scrollTop = 0;
+      document.getElementById('profileModelNoMatches').hidden = matches > 0;
+    });
+    for (const id of ['profileEditorBaseURL', 'profileEditorApiKey', 'profileEditorUserAgent']) {
+      document.getElementById(id).addEventListener('input', () => {
+        if (modelDiscoveryRequest || options.childElementCount) resetProfileModelChoices();
+      });
+    }
+    document.getElementById('profileEditorProvider').addEventListener('change', resetProfileModelChoices);
+    IexaI18n.onLocaleChange?.(syncProfileModelChoices);
+  }
   document.getElementById('profileEditorProvider')?.addEventListener('change', updateEditorPlaceholders);
+  // A pasted endpoint is unambiguous; a bare host still needs a user choice.
+  document.getElementById('profileEditorBaseURL')?.addEventListener('change', event => {
+    const path = event.target.value.trim().split(/[?#]/, 1)[0].replace(/\/+$/, '');
+    const provider = document.getElementById('profileEditorProvider');
+    if (!/\/(responses|chat\/completions)$/i.test(path)) return;
+    if (provider.value === 'anthropic' || provider.value === 'gemini') {
+      provider.value = 'custom';
+      updateEditorPlaceholders();
+    }
+    document.getElementById('profileEditorApiMode').value = /\/responses$/i.test(path) ? 'responses' : 'chat_completions';
+  });
 }

@@ -30,7 +30,8 @@ function turnActivityOf(messageEl) {
   if (!messageEl) return [];
   const own = (node) => node.closest('.message') === messageEl;
   const blocks = [...messageEl.querySelectorAll(TURN_ACTIVITY_SELECTOR)].filter(own);
-  const texts = [...messageEl.querySelectorAll(TURN_TEXT_SELECTOR)].filter(own);
+  const texts = [...messageEl.querySelectorAll(TURN_TEXT_SELECTOR)].filter(node =>
+    own(node) && (typeof node._markdownSource !== 'string' || node._markdownSource.trim()));
   // No reasoning and no tools: this is a plain answer, and folding it would hide
   // the only thing the turn produced.
   if (!blocks.length) return [];
@@ -95,12 +96,15 @@ function refreshTurnSummary(messageEl) {
   bar.classList.toggle('has-errors', stats.failed > 0);
 }
 
-function setTurnActivityCollapsed(messageEl, collapsed) {
+function setTurnActivityCollapsed(messageEl, collapsed, animate = false) {
   if (!messageEl) return false;
   const bar = messageEl.querySelector('.turn-summary');
   if (!bar) return false;
   liftToolArtifacts(messageEl);
   for (const node of turnActivityOf(messageEl)) {
+    // Only user toggles animate. History restore and the initial automatic
+    // settle need the final layout immediately for scroll anchoring.
+    node.classList.toggle('turn-activity-animated', animate && node.parentNode === messageEl);
     node.classList.toggle('turn-activity-hidden', collapsed);
   }
   messageEl.classList.add('is-activity-settled');
@@ -163,12 +167,30 @@ function collapseTurnActivity(messageEl) { return setTurnActivityCollapsed(messa
 
 function toggleTurnActivity(messageEl) {
   if (!messageEl) return false;
-  return setTurnActivityCollapsed(messageEl, !messageEl.classList.contains('is-activity-collapsed'));
+  return setTurnActivityCollapsed(messageEl, !messageEl.classList.contains('is-activity-collapsed'), true);
+}
+
+// Settling also runs for history, interruptions and provider errors. Only
+// the live endTurn signal can acknowledge that this reply is complete.
+function showTurnOutcome(messageEl, stopReason) {
+  if (!messageEl?.isConnected || stopReason !== 'endTurn') return;
+  const host = messageEl.querySelector('.turn-summary') || messageEl.querySelector('.assistant-message-footer');
+  if (!host || host.querySelector('.turn-answered') || host.classList.contains('has-errors')) return;
+  const cue = document.createElement('span');
+  cue.className = 'turn-answered';
+  cue.setAttribute('role', 'img');
+  cue.title = IexaI18n.t('activity.answered');
+  cue.setAttribute('aria-label', cue.title);
+  cue.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m2.5 8 3.6 3.6 7.4-7.4" pathLength="1"/></svg>';
+  host.prepend(cue);
+  const path = cue.querySelector('path');
+  window.IexaMotion?.tween(cue, 'check', 510, progress => { path.style.strokeDashoffset = String(1 - progress); });
 }
 
 (() => {
   window.IexaTurnSummary = Object.freeze({
     settle: settleTurnActivity,
+    outcome: showTurnOutcome,
     expand: expandTurnActivity,
     collapse: collapseTurnActivity,
     toggle: toggleTurnActivity,

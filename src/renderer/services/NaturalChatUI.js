@@ -68,17 +68,6 @@
         newThread.title = IexaI18n.t(key);
       }
     }
-    // 小楠那边没有「项目」这一层，但那一行要留着——它上面是会话区的标题，下面是
-    // 模式开关；行高一变，开关就上下跳。标题换成一句话，data-i18n 一起换，
-    // 否则切语言时 I18n.apply() 会把「项目与对话」写回来。
-    const heading = document.querySelector('.sidebar-sessions .sessions-title');
-    if (heading) {
-      const key = chatMode === 'natural' ? 'session.naturalHeading' : 'ui.1';
-      if (heading.dataset.i18n !== key) {
-        heading.dataset.i18n = key;
-        heading.textContent = IexaI18n.t(key);
-      }
-    }
   }
 
   /**
@@ -283,7 +272,6 @@
     menu.style.display = open ? 'flex' : 'none';
     button.classList.toggle('is-open', !!open);
     button.setAttribute('aria-expanded', String(!!open));
-    // 交给 composer 菜单管理器定位：它会把面板贴在输入框上方居中。
     if (open) globalThis.IexaComposerMenu?.open('proactiveModeMenu', 'proactiveModeBtn');
   }
 

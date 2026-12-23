@@ -1,0 +1,164 @@
+/* Short-lived waits settle before a new line appears. The existing glow
+   leaves with its owning event, independent of the task clock. */
+@keyframes iexa-phase-in {
+  from { opacity: 0; translate: 0 3px; }
+  to   { opacity: 1; translate: 0; }
+}
+.workbench-shell .waiting-indicator {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  animation: iexa-phase-in var(--motion-enter) var(--motion-ease) 90ms backwards;
+}
+.workbench-shell .waiting-indicator::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  animation: iexa-progress-pulse 2.35s ease-in-out infinite;
+}
+@keyframes iexa-progress-pulse {
+  0%, 100% { opacity: .48; scale: .82; }
+  50% { opacity: 1; scale: 1; }
+}
+.workbench-shell :is(.waiting-indicator__label, .thinking-title) :is(.label-glow__sweep, .label-glow__copy) {
+  animation-duration: 2.3s;
+  animation-timing-function: cubic-bezier(.38,.25,.62,.75);
+}
+.workbench-shell .thinking-block:not(.is-complete) > summary {
+  color: var(--text-secondary);
+  animation: iexa-phase-in var(--motion-enter) var(--motion-ease);
+}
+.workbench-shell .thinking-block > summary {
+  transition: color var(--motion-enter), background-color var(--motion-fast);
+}
+.workbench-shell :is(.chat-messages > .error-message, #pausedBanner:not([hidden])) {
+  animation: iexa-phase-in var(--motion-enter) var(--motion-ease);
+}
+
+.turn-answered {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-secondary);
+}
+.turn-answered svg { width: 14px; height: 14px; }
+.turn-answered path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+}
+.workbench-shell .turn-summary {
+  flex-wrap: wrap;
+  row-gap: 3px;
+  transition-duration: var(--motion-fast);
+}
+.workbench-shell .turn-summary-chevron, .dock-plan .dock-chevron {
+  transition: transform var(--motion-enter) var(--motion-ease);
+}
+
+/* The meter only advances with confirmed plan updates. */
+.dock-plan {
+  container-type: inline-size;
+  animation: iexa-phase-in var(--motion-enter) var(--motion-ease);
+}
+.dock-plan .dock-current,
+.dock-plan .dock-fraction {
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.dock-plan .dock-current {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dock-plan .dock-current:empty { display: none; }
+.dock-plan .dock-current:not(:empty) + .dock-progress { flex: 0 1 auto; }
+.dock-plan .dock-fraction {
+  display: none;
+  flex: none;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.dock-plan .dock-lead .ui-icon { display: none; }
+.dock-plan .dock-lead::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--text-muted);
+  border-radius: 50%;
+}
+.dock-plan[data-complete="true"] .dock-lead::before { display: none; }
+.dock-plan[data-complete="true"] .dock-lead .ui-icon {
+  display: block;
+  color: var(--success);
+  animation: iexa-phase-in var(--motion-enter) var(--motion-ease);
+}
+.dock-plan .dock-meter {
+  height: 2px;
+  margin: 4px 4px 0;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-muted) 18%, transparent);
+  overflow: hidden;
+}
+.dock-plan .dock-meter > span {
+  display: block;
+  height: 100%;
+  transform-origin: left;
+  border-radius: inherit;
+  background: var(--text-secondary);
+  transition: background-color 500ms var(--motion-ease);
+}
+.dock-plan[data-complete="true"] .dock-meter > span { background: var(--success); }
+.dock-plan .dock-list-item { flex: none; padding-inline: 5px; }
+.dock-plan .dock-dot {
+  transition: background-color var(--motion-enter), box-shadow var(--motion-enter);
+}
+.dock-plan .dock-item-text { transition: color var(--motion-enter); }
+.dock-plan .is-active .dock-dot { animation: iexa-progress-pulse 2.35s ease-in-out infinite; }
+.dock-plan .is-done .dock-item-text { text-decoration: none; }
+.dock-plan .dock-dismiss { transition: color var(--motion-fast), background-color var(--motion-fast); }
+@container (max-width: 480px) {
+  .dock-plan .dock-fraction { display: inline-block; }
+  .dock-plan .dock-progress {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+}
+
+/* Animate intrinsic heights only on demand. Keeping display discrete also
+   lets hidden lists skip layout and animation while they stay collapsed. */
+@supports (interpolate-size: allow-keywords) and (transition-behavior: allow-discrete) {
+  .workbench-shell .message > .turn-activity-animated,
+  .dock-plan .dock-list {
+    interpolate-size: allow-keywords;
+    block-size: auto;
+    transition: block-size var(--motion-enter) var(--motion-ease),
+                margin-block var(--motion-enter) var(--motion-ease),
+                opacity var(--motion-fast) ease,
+                display var(--motion-enter) allow-discrete;
+  }
+  .workbench-shell .message > .turn-activity-animated { overflow: clip; }
+  .workbench-shell .message > .turn-activity-animated.turn-activity-hidden,
+  .dock-plan .dock-list[hidden] {
+    block-size: 0;
+    margin-block: 0;
+    opacity: 0;
+  }
+  @starting-style {
+    .workbench-shell .message > .turn-activity-animated:not(.turn-activity-hidden),
+    .dock-plan .dock-list:not([hidden]) {
+      block-size: 0;
+      margin-block: 0;
+      opacity: 0;
+    }
+  }
+}

@@ -1,0 +1,126 @@
+/* Keep the text in place while a soft edge travels over the visible glyphs. */
+.workbench-shell .activity-row .tool-heading.is-revealing {
+  mask-image: linear-gradient(to right, #000 calc(var(--tool-edge) - 10px), transparent calc(var(--tool-edge) + 15px));
+}
+.workbench-shell .activity-row[data-kind="terminal"] .tool-heading { gap: 6px; }
+.workbench-shell .activity-row[data-kind="terminal"] .tool-meta {
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  color: var(--text-secondary);
+}
+.workbench-shell .activity-row[data-kind="terminal"] .tool-meta::before { content: none; }
+.workbench-shell .activity-row .tool-header,
+.workbench-shell .activity-row :is(.tool-icon, .tool-tab, .tool-inspect),
+.workbench-shell .tool-steps > .task-summary {
+  transition: color var(--motion-fast) var(--motion-ease), background-color var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease);
+}
+.workbench-shell .activity-row .tool-header:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.workbench-shell .activity-row .tool-chevron,
+.workbench-shell .tool-steps > .task-summary .task-summary-chevron {
+  transition: transform var(--motion-enter) var(--motion-ease), opacity var(--motion-fast) var(--motion-ease);
+}
+.workbench-shell .activity-row .tool-header:is(:hover, :focus-visible) .tool-chevron,
+.workbench-shell .activity-row.is-expanded .tool-chevron { opacity: 1; }
+.workbench-shell .activity-row .tool-status:is(.streaming, .running) { color: var(--text-secondary); }
+.workbench-shell .activity-row.is-active .tool-icon { color: var(--text-primary); }
+.workbench-shell .activity-row.is-active .tool-name :is(.label-glow__sweep, .label-glow__copy) {
+  animation-duration: 2.3s;
+  animation-timing-function: cubic-bezier(.38,.25,.62,.75);
+}
+.workbench-shell .activity-row.is-error .tool-icon { color: var(--error); }
+.workbench-shell .activity-row .tool-status.done > .tool-duration { opacity: 1; padding: 0; }
+.workbench-shell .activity-row .tool-status.done::before {
+  content: "";
+  width: 8px;
+  height: 4px;
+  border-left: 1.4px solid currentColor;
+  border-bottom: 1.4px solid currentColor;
+  transform: translateY(-1px) rotate(-45deg);
+  margin-right: 2px;
+}
+/* One indeterminate line, only while the server reports execution. */
+.workbench-shell .activity-row.is-active[data-status="running"] > .tool-header::after {
+  display: block;
+  inset: auto 0 0;
+  height: 1px;
+  background: linear-gradient(to right, transparent 24%, var(--text-muted), transparent 76%);
+  animation-duration: 2.8s;
+  animation-timing-function: cubic-bezier(.37, .08, .63, .92);
+}
+.workbench-shell .activity-row .tool-result[data-empty]:empty::before {
+  content: attr(data-empty);
+  color: var(--text-muted);
+}
+.workbench-shell .activity-row .tool-tabs { flex-wrap: wrap; }
+
+/* Animate only a live or explicitly toggled rail. A history mount immediately
+   gets its final size. Native transitions reverse in place on a rapid click,
+   and auto tracks changes to wrapped labels or an open tool detail. */
+@supports (transition-behavior: allow-discrete) and (interpolate-size: allow-keywords) {
+  html[data-collapse-tools="on"] .workbench-shell .tool-steps.rail-motion {
+    transition: row-gap 280ms var(--motion-ease);
+  }
+  html[data-collapse-tools="on"] .workbench-shell .tool-steps.rail-motion.is-collapsed { row-gap: 0; }
+  html[data-collapse-tools="on"] .workbench-shell .tool-steps.rail-motion > :is(.tool-block, .thinking-block, .tool-artifacts) {
+    interpolate-size: allow-keywords;
+    /* A skipped row caches the collapsed height as its intrinsic size. */
+    content-visibility: visible;
+    overflow: clip;
+    min-block-size: 0;
+    block-size: auto;
+    transition: block-size 280ms var(--motion-ease), margin-block 280ms var(--motion-ease),
+      opacity 200ms ease, display 280ms allow-discrete;
+  }
+  html[data-collapse-tools="on"] .workbench-shell .tool-steps.rail-motion.is-collapsed > :is(.tool-block, .thinking-block, .tool-artifacts) {
+    block-size: 0;
+    margin-block: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  @starting-style {
+    html[data-collapse-tools="on"] .workbench-shell .tool-steps.rail-motion:not(.is-collapsed) > :is(.tool-block, .thinking-block, .tool-artifacts) {
+      block-size: 0;
+      margin-block: 0;
+      opacity: 0;
+    }
+  }
+}
+
+/* Transition the real disclosure, so changing tabs, resizing or receiving a
+   late result never leaves a stale measured height on the live content. */
+@supports (transition-behavior: allow-discrete) and (interpolate-size: allow-keywords) {
+  .workbench-shell .activity-row > .tool-body {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    height: 0;
+    opacity: 0;
+    margin-block: 0;
+    transition: height var(--motion-enter) var(--motion-ease), margin-block var(--motion-enter) var(--motion-ease),
+      opacity var(--motion-fast) var(--motion-ease), display var(--motion-enter) allow-discrete;
+  }
+  .workbench-shell .activity-row.is-expanded > .tool-body {
+    height: auto;
+    opacity: 1;
+    margin-block: 5px 10px;
+  }
+  @starting-style {
+    .workbench-shell .activity-row.is-expanded > .tool-body {
+      height: 0;
+      opacity: 0;
+      margin-block: 0;
+    }
+  }
+}
+.workbench-shell .activity-row .tool-pane:not([hidden]) {
+  animation: iexa-tool-pane-in var(--motion-enter) var(--motion-ease);
+}
+@keyframes iexa-tool-pane-in {
+  from { opacity: .3; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (forced-colors: active) {
+  .workbench-shell .activity-row .tool-heading.is-revealing { mask-image: none; }
+}

@@ -11,7 +11,9 @@
   }
   function validate(message) {
     const t = message.transcript;
-    if (!t || t.version !== 1 || t.valid !== true || typeof t.turnId !== 'string' || !t.turnId ||
+    // Older recorders flagged even a clean rollback during a provider retry.
+    // Its event order is still usable if every range and tool reference checks out.
+    if (!t || t.version !== 1 || (t.valid !== true && !(t.valid === false && t.invalidReason === 'text_replaced')) || typeof t.turnId !== 'string' || !t.turnId ||
       !Number.isSafeInteger(t.revision) || t.revision < 0 || !['running','completed','failed','cancelled'].includes(t.status) ||
       !Array.isArray(t.items) || t.items.length > 8192) return null;
     const text = String(message.content || ''), thinking = String(message.thinking || '');
@@ -54,6 +56,8 @@
         : item.type === 'compaction' ? factories.compaction(item)
         : factories.thinking(String(message.thinking || '').slice(item.start, item.end), item) }));
     } catch { element.dataset.transcriptState = 'render-error'; return false; }
+    const toolMedia = new Map([...element.querySelectorAll('.tool-artifacts[data-tool-media-for]')]
+      .map(card => [card.dataset.toolMediaFor, card]));
     const fragment = document.createDocumentFragment();
     const rails = [];
     // Whether the rail will be folded when it lands, not whether this detached
@@ -83,6 +87,8 @@
           fragment.appendChild(rail);
         }
         rail.appendChild(node);
+        const media = toolMedia.get(item.callId);
+        if (media) rail.appendChild(media);
       } else if (item.type === 'thinking' && rail && !folded && fragment.lastElementChild === rail) {
         // Live keeps reasoning in the rail only while the chain is open; a
         // folded rail leaves it outside. Replay has to reach the same layout,
@@ -103,7 +109,9 @@
     old.forEach(node => node.remove());
     append(element, fragment);
     element.dataset.transcriptState = 'ordered'; element.dataset.transcriptTurnId = message.transcript.turnId;
-    window.IexaTurnSummary?.settle(element);
+    // A restored live or parked reply must keep its rail accessible. Only
+    // completed history gets the outer turn-summary disclosure.
+    if (!['running', 'paused', 'interrupted'].includes(message.status)) window.IexaTurnSummary?.settle(element);
     return true;
   }
   window.IexaTranscriptView = Object.freeze({ lastNode, append, validate, restore });

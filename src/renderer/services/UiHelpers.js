@@ -236,6 +236,9 @@ function addMessage(role, content, attachments, opts) {
   }
 
   chatMessages.appendChild(msg);
+  if (!Number.isInteger(opts?.messageIndex) && !opts?.streaming && (role === 'assistant' || queued || steering)) {
+    window.IexaChatPresentation?.enter?.(contentDiv);
+  }
   scrollToBottom();
   return msg;
 }
@@ -398,6 +401,7 @@ async function translateAssistantMessage(messageEl, button) {
   if (existing?.isConnected) {
     const visible = existing.hidden;
     existing.hidden = !visible;
+    if (visible) window.IexaChatPresentation?.enter?.(existing);
     button.classList.toggle('is-translated', visible);
     button.title = visible ? IexaI18n.t('msg.hideTranslation') : IexaI18n.t('msg.showTranslation');
     button.setAttribute('aria-label', visible ? IexaI18n.t('msg.hideTranslation') : IexaI18n.t('msg.showTranslation'));
@@ -429,6 +433,7 @@ async function translateAssistantMessage(messageEl, button) {
     const footer = messageEl.querySelector('.assistant-message-footer');
     messageEl.insertBefore(translated, footer || null);
     renderMarkdownContent(content, String(data.text || ''), true);
+    window.IexaChatPresentation?.enter?.(translated);
     messageEl._translationElement = translated;
     button.classList.add('is-translated');
     button.title = IexaI18n.t('msg.hideTranslation');
@@ -845,13 +850,17 @@ function updateScrollToBottomButton() {
 }
 
 /** Keep streaming content visible only while the user is already reading the latest messages. */
-let chatScrollFrame = null;
-let chatBottomFollowRequested = false;
-let chatProgrammaticScroll = false;
+let chatFollow = null;
 let chatPointerScrollActive = false;
 let chatTouchScrollActive = false;
 let chatWheelScrollActive = false;
 let chatWheelScrollTimer = null;
+
+function cancelChatFollow() {
+  if (!chatFollow) return;
+  cancelAnimationFrame(chatFollow.frame);
+  chatFollow = null;
+}
 
 function beginChatWheelScroll() {
   chatWheelScrollActive = true;
@@ -873,7 +882,7 @@ function isChatGestureScrolling() {
 
 function stopFollowingLatestMessage() {
   isNearChatBottom = false;
-  chatBottomFollowRequested = false;
+  cancelChatFollow();
   if (currentSessionId) {
     const runtime = typeof runtimeForSession === 'function' ? runtimeForSession(currentSessionId) : null;
     if (runtime) {
@@ -946,19 +955,22 @@ function anchorTurnAtTop(messageEl) {
   if (!container) return;
   const box = container.getBoundingClientRect();
   const rect = messageEl.getBoundingClientRect();
-  const room = box.height - 16 - rect.height - 24;
+  const scale = container.currentCSSZoom || 1;
+  const room = (box.height - rect.height) / scale - 16 - 24;
   // A prompt that already fills the viewport has nothing to anchor into.
   if (room < 80) return;
   const basePadding = container.style.paddingBottom || getComputedStyle(container).paddingBottom;
   const base = parseFloat(basePadding) || 0;
   container.style.paddingBottom = (base + room) + 'px';
+  cancelChatFollow();
   turnAnchor = { el: messageEl, container, room, base, basePadding };
+  turnAnchor.promptEnd = (rect.bottom - box.top) / scale + container.scrollTop;
   // Anything already under the prompt - an empty reply bubble, an error line -
   // has already claimed part of the room. Settle it before pinning, or the first
   // streamed frame hands that much back and the transcript shifts by it.
   syncTurnAnchorPadding();
   const pinnedRect = messageEl.getBoundingClientRect();
-  const top = pinnedRect.top - box.top + container.scrollTop;
+  const top = (pinnedRect.top - box.top) / scale + container.scrollTop;
   container.scrollTop = Math.max(0, top - 16);
   isNearChatBottom = true;
   updateScrollToBottomButton();
@@ -995,8 +1007,14 @@ function turnAnchorContentBelow() {
   if (!el.isConnected || !container.isConnected) return 0;
   const last = container.lastElementChild;
   if (!last || last === el) return 0;
+  // During the send animation getBoundingClientRect includes the transient
+  // transform. Borrow against the prompt's resting edge for those few frames.
+  if (el._sendAnimation) {
+    const end = (last.getBoundingClientRect().bottom - container.getBoundingClientRect().top) / (container.currentCSSZoom || 1);
+    return end + container.scrollTop - turnAnchor.promptEnd;
+  }
   const prompt = el.getBoundingClientRect();
-  return last.getBoundingClientRect().bottom - prompt.bottom;
+  return (last.getBoundingClientRect().bottom - prompt.bottom) / (container.currentCSSZoom || 1);
 }
 
 function turnAnchorHolds() {
@@ -1006,7 +1024,7 @@ function turnAnchorHolds() {
   if (!last || last === turnAnchor.el) return true;
   return turnAnchorContentBelow() < turnAnchor.room;
 }
-function scrollToBottom(force, followLatest) {
+function scrollToBottom(force, followLatest, glide = false) {
   if (currentSessionId !== visibleSessionId) return;
   if (force) clearTurnAnchor();
   else if (turnAnchor) {
@@ -1018,24 +1036,40 @@ function scrollToBottom(force, followLatest) {
   }
   const shouldFollow = force || followLatest === true || (followLatest === undefined && isNearChatBottom);
   if (force) isNearChatBottom = true;
-  if (shouldFollow) chatBottomFollowRequested = true;
-  if (chatScrollFrame !== null) return;
-  chatScrollFrame = requestAnimationFrame(() => {
-    chatScrollFrame = null;
-    const followThisFrame = chatBottomFollowRequested;
-    chatBottomFollowRequested = false;
-    if (followThisFrame) {
-      chatProgrammaticScroll = true;
-      visibleChatMessages.scrollTop = visibleChatMessages.scrollHeight;
-      isNearChatBottom = true;
-      requestAnimationFrame(() => {
-        chatProgrammaticScroll = false;
-        if (isChatNearBottom()) isNearChatBottom = true;
-        updateScrollToBottomButton();
-      });
-    }
+  if (force || chatFollow?.session !== visibleSessionId) cancelChatFollow();
+  if (chatFollow) return; // Its target is measured again on every frame.
+  if (!shouldFollow || (!force && isChatUserScrollActive())) {
     updateScrollToBottomButton();
-  });
+    return;
+  }
+  const element = visibleChatMessages;
+  const job = { session: visibleSessionId, frame: 0 };
+  chatFollow = job;
+  let lastTime = null;
+  let position;
+  // Exponential interpolation has no fixed endpoint to restart for each
+  // token. Keep a fractional position even when scrollTop rounds to pixels.
+  const advance = now => {
+    if (job !== chatFollow) return;
+    if (job.session !== visibleSessionId || turnAnchor || !chatViewIsActive()) {
+      chatFollow = null;
+      return;
+    }
+    const target = Math.max(0, element.scrollHeight - element.clientHeight);
+    const motion = window.IexaMotion;
+    const instant = (force && !glide) || !motion || motion.reduced() || document.hidden ||
+      element.classList.contains('is-positioning-history') || element.classList.contains('is-hydrating');
+    const dt = lastTime === null ? 16 : Math.max(0, now - lastTime);
+    lastTime = now;
+    position = instant ? target : motion.lerp(position ?? element.scrollTop, target, 1 - Math.exp(-dt / (glide ? 74 : 52)));
+    const settled = Math.abs(position - target) < 1.5;
+    element.scrollTop = settled ? target : position;
+    isNearChatBottom = true;
+    if (settled) chatFollow = null;
+    else job.frame = requestAnimationFrame(advance);
+    updateScrollToBottomButton();
+  };
+  job.frame = requestAnimationFrame(advance);
 }
 
 // All transcript scroll / follow-latest wiring. Called once from app.js init().
@@ -1046,13 +1080,12 @@ function initTranscriptScroll() {
     // letting it through would overwrite the remembered position.
     if (!chatViewIsActive()) return;
     const nearBottom = isChatNearBottom();
-    if (isChatUserScrollActive() && !chatProgrammaticScroll) {
+    if (isChatUserScrollActive() && !chatFollow) {
       isNearChatBottom = nearBottom;
       if (!nearBottom && currentSessionId) {
         const runtime = typeof runtimeForSession === 'function' ? runtimeForSession(currentSessionId) : null;
         if (runtime) runtime.forceHistoryLatest = false;
       }
-      if (!nearBottom) chatBottomFollowRequested = false;
     } else if (nearBottom) {
       // Layout changes must not disable follow-latest, but any route back to the
       // bottom should re-enable it.
@@ -1063,12 +1096,20 @@ function initTranscriptScroll() {
 
   visibleChatMessages.addEventListener('wheel', function (event) {
     clearTurnAnchor();
+    cancelChatFollow();
     beginChatWheelScroll();
     if (event.deltaY < 0) stopFollowingLatestMessage();
   }, { passive: true });
 
-  visibleChatMessages.addEventListener('pointerdown', () => { clearTurnAnchor(); chatPointerScrollActive = true; }, { passive: true });
-  visibleChatMessages.addEventListener('touchstart', () => { chatTouchScrollActive = true; }, { passive: true });
+  visibleChatMessages.addEventListener('pointerdown', () => { clearTurnAnchor(); cancelChatFollow(); chatPointerScrollActive = true; }, { passive: true });
+  visibleChatMessages.addEventListener('touchstart', () => { cancelChatFollow(); chatTouchScrollActive = true; }, { passive: true });
+  visibleChatMessages.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.target.closest('textarea, input, [contenteditable]')) return;
+    if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) {
+      clearTurnAnchor();
+      stopFollowingLatestMessage();
+    }
+  });
   document.addEventListener('pointerup', () => { chatPointerScrollActive = false; }, { passive: true });
   document.addEventListener('pointercancel', () => { chatPointerScrollActive = false; }, { passive: true });
   document.addEventListener('touchend', () => { chatTouchScrollActive = false; }, { passive: true });
@@ -1076,7 +1117,7 @@ function initTranscriptScroll() {
 
   if (scrollToBottomBtn) {
     scrollToBottomBtn.addEventListener('click', function () {
-      scrollToBottom(true);
+      scrollToBottom(true, true, true);
     });
   }
 }

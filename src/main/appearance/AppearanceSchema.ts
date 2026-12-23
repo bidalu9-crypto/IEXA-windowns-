@@ -4,15 +4,8 @@
  * handler stays a bootstrap.
  */
 
-export interface SkinPalette {
-  accent: string;
-  canvas: string;
-  surface: string;
-  text: string;
-  radius: number;
-}
-
 export interface AppearanceSettings {
+  scaleVersion: 2;
   fontScale: number;
   iconScale: number;
   motion: 'system' | 'full' | 'reduced';
@@ -21,39 +14,37 @@ export interface AppearanceSettings {
   theme: 'light' | 'dark' | 'auto';
   noticeEnabled: boolean;
   noticeTheme: 'auto' | 'light' | 'dark';
-  accent: 'amber' | 'violet' | 'blue' | 'green' | 'rose' | 'mono';
+  accent: typeof ACCENTS[number] | `#${string}`;
   /** Interface language. Mirrored server-side so a new renderer origin (a random
    *  port, a fresh profile) does not silently fall back to the system language. */
   locale: 'zh-CN' | 'en-US' | 'ja-JP';
   sidebarWidth: number;
   filesPanelWidth: number;
   collapseConsecutiveTools: boolean;
-  skinPreset: string;
-  customSkin: { light: SkinPalette; dark: SkinPalette };
 }
 
 const LOCALES = ['zh-CN', 'en-US', 'ja-JP'] as const;
-
 const ACCENTS = ['amber', 'violet', 'blue', 'green', 'rose', 'mono'] as const;
-const SKIN_PRESETS = ['default', 'amber', 'violet', 'forest', 'rose', 'graphite', 'ocean', 'mint', 'custom'];
 
-const DEFAULT_SKIN: { light: SkinPalette; dark: SkinPalette } = {
-  light: { accent: '#6c63ff', canvas: '#f1ecec', surface: '#faf7f7', text: '', radius: 12 },
-  dark: { accent: '#a5b4fc', canvas: '#211e1e', surface: '#2a2626', text: '', radius: 12 },
-};
+function hexAccent(value: unknown): `#${string}` | undefined {
+  if (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value.trim())) return undefined;
+  return `#${value.trim().slice(1).toLowerCase()}`;
+}
 
-function normalizeSkinPalette(raw: unknown, fallback: SkinPalette): SkinPalette {
-  const source = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-  const colour = (value: unknown, preset: string) =>
-    /^#[0-9a-f]{6}$/i.test(String(value || '')) ? String(value).toLowerCase() : preset;
-  const radius = Number(source.radius);
-  return {
-    accent: colour(source.accent, fallback.accent),
-    canvas: colour(source.canvas, fallback.canvas),
-    surface: colour(source.surface, fallback.surface),
-    text: /^#[0-9a-f]{6}$/i.test(String(source.text || '')) ? String(source.text).toLowerCase() : '',
-    radius: Number.isFinite(radius) ? Math.round(Math.min(20, Math.max(6, radius))) : fallback.radius,
-  };
+function normalizeAccent(source: Record<string, unknown>): AppearanceSettings['accent'] {
+  const custom = hexAccent(source.accent);
+  if (custom) return custom;
+  // The old editor kept the user's custom accent inside the active palette.
+  // Only import that colour; never write the retired palette back out.
+  if (source.skinPreset === 'custom' && source.customSkin && typeof source.customSkin === 'object') {
+    const palettes = source.customSkin as Record<string, unknown>;
+    const palette = palettes[source.theme === 'light' ? 'light' : 'dark'];
+    if (palette && typeof palette === 'object') {
+      const legacy = hexAccent((palette as Record<string, unknown>).accent);
+      if (legacy) return legacy;
+    }
+  }
+  return ACCENTS.find(id => id === source.accent) ?? 'rose';
 }
 
 export function normalizeAppearance(value: unknown): AppearanceSettings {
@@ -62,29 +53,23 @@ export function normalizeAppearance(value: unknown): AppearanceSettings {
     const number = Number(raw);
     return Number.isFinite(number) ? Math.round(Math.min(max, Math.max(min, number))) : fallback;
   };
-  const custom = source.customSkin && typeof source.customSkin === 'object'
-    ? source.customSkin as Record<string, unknown>
-    : {};
+  // Pre-v2 clients persisted 100/100 even if the scale controls were never used.
+  const legacyDefault = source.scaleVersion !== 2 && Number(source.fontScale) === 100
+    && Number(source.iconScale ?? 100) === 100;
   return {
-    fontScale: width(source.fontScale, 100, 100, 180),
+    scaleVersion: 2,
+    fontScale: legacyDefault ? 125 : width(source.fontScale ?? 125, 125, 100, 180),
     iconScale: width(source.iconScale, 100, 100, 160),
     theme: source.theme === 'light' ? 'light' : source.theme === 'auto' ? 'auto' : 'dark',
     noticeEnabled: source.noticeEnabled !== false,
     noticeTheme: source.noticeTheme === 'dark' || source.noticeTheme === 'light' ? source.noticeTheme : 'auto',
     motion: source.motion === 'system' || source.motion === 'reduced' ? source.motion : 'full',
-    accent: ACCENTS.includes(String(source.accent) as typeof ACCENTS[number])
-      ? String(source.accent) as AppearanceSettings['accent']
-      : 'rose',
-    sidebarWidth: width(source.sidebarWidth, 240, 180, 460),
+    accent: normalizeAccent(source),
+    sidebarWidth: width(source.sidebarWidth, 315, 315, 420),
     filesPanelWidth: width(source.filesPanelWidth, 300, 220, 560),
     collapseConsecutiveTools: source.collapseConsecutiveTools === true,
     locale: LOCALES.includes(String(source.locale) as typeof LOCALES[number])
       ? String(source.locale) as AppearanceSettings['locale']
       : 'zh-CN',
-    skinPreset: SKIN_PRESETS.includes(String(source.skinPreset)) ? String(source.skinPreset) : 'rose',
-    customSkin: {
-      light: normalizeSkinPalette(custom.light, DEFAULT_SKIN.light),
-      dark: normalizeSkinPalette(custom.dark, DEFAULT_SKIN.dark),
-    },
   };
 }

@@ -44,12 +44,10 @@
   --link-hover: #12508f;
   --radius: 12px;
   --radius-sm: 8px;
-  /* default accent: the rose the app is shipped with. Kept identical to the
-     rose skin below, so the first frame (plain CSS), the resolved accent
-     (data-accent) and the applied skin all land on the same pink. */
-  --accent: #c2426a;
-  --accent-hover: #a83658;
-  --accent-light: rgba(194, 66, 106, 0.12);
+  /* Default pink accent. */
+  --accent: #fe90b6;
+  --accent-hover: #e7749e;
+  --accent-light: rgba(254, 144, 182, 0.14);
   --thinking-sheen: rgba(255, 255, 255, 0.92);
   --thinking-sheen-soft: rgba(255, 255, 255, 0.18);
   /* Brand block: system line is a saturated blue, bold, in both themes. */
@@ -92,10 +90,9 @@
   --success: #6bcf8e;
   --error: #e57373;
   --warning: #e6b84d;
-  /* Same rose, lifted for the dark canvas: 6.1:1 on #211e1e. */
-  --accent: #f08aa8;
-  --accent-hover: #f5a8bf;
-  --accent-light: rgba(240, 138, 168, 0.16);
+  --accent: #fe90b6;
+  --accent-hover: #ffa9c7;
+  --accent-light: rgba(254, 144, 182, 0.18);
   --thinking-sheen: rgba(0, 0, 0, 0.9);
   --thinking-sheen-soft: rgba(0, 0, 0, 0.2);
   /* Lighter blue keeps the bold system line legible on the dark sidebar. */
@@ -140,10 +137,10 @@
   --on-accent: #ffffff;
 }
 [data-theme="dark"][data-accent="blue"] {
-  --accent: #60a5fa;
-  --accent-hover: #93c5fd;
-  --accent-light: rgba(96, 165, 250, 0.16);
-  --on-accent: #0f172a;
+  --accent: #2563eb;
+  --accent-hover: #5a85f2;
+  --accent-light: rgba(37, 99, 235, 0.18);
+  --on-accent: #ffffff;
 }
 
 [data-accent="green"] {
@@ -153,23 +150,16 @@
   --on-accent: #ffffff;
 }
 [data-theme="dark"][data-accent="green"] {
-  --accent: #4ade80;
-  --accent-hover: #86efac;
-  --accent-light: rgba(74, 222, 128, 0.16);
-  --on-accent: #052e16;
+  --accent: #16a34a;
+  --accent-hover: #27b85d;
+  --accent-light: rgba(22, 163, 74, 0.18);
+  --on-accent: #ffffff;
 }
 
 [data-accent="rose"] {
-  --accent: #c2426a;
-  --accent-hover: #a83658;
-  --accent-light: rgba(194, 66, 106, 0.12);
-  --on-accent: #ffffff;
-}
-[data-theme="dark"][data-accent="rose"] {
-  --accent: #f08aa8;
-  --accent-hover: #f5a8bf;
-  --accent-light: rgba(240, 138, 168, 0.16);
   --on-accent: #3a0d1d;
+  --action-bg: var(--accent);
+  --action-bg-hover: var(--accent-hover);
 }
 
 [data-accent="mono"] {

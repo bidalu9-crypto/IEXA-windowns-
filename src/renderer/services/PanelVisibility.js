@@ -1,35 +1,30 @@
-/* Independent panel visibility; the existing focus control remains available. */
+/* Desktop sidebar visibility is independent of the mobile navigation drawer. */
 (() => {
   'use strict';
   function init() {
+    const button = document.getElementById('leftPanelToggle');
     const root = document.body;
-    const buttons = { left: document.getElementById('leftPanelToggle'), right: document.getElementById('rightPanelToggle') };
-    let saved = {};
-    try { saved = JSON.parse(localStorage.getItem('iexa-panel-visibility') || '{}') || {}; } catch {}
-    for (const side of ['left', 'right']) root.classList.toggle(`${side}-panel-hidden`, saved[side] === false);
+    const storageKey = 'iexa-panel-visibility';
+    let shown = true;
+    try { shown = JSON.parse(localStorage.getItem(storageKey))?.left !== false; } catch { /* Default to visible. */ }
+
     const update = () => {
-      for (const side of ['left', 'right']) {
-        const shown = !root.classList.contains(`${side}-panel-hidden`) && !root.classList.contains('chat-focus-mode');
-        const label = IexaI18n.t('panel.toggleLabel', { action: shown ? IexaI18n.t('panel.hide') : IexaI18n.t('panel.show'), side: side === 'left' ? IexaI18n.t('panel.left') : IexaI18n.t('panel.right') });
-        buttons[side]?.setAttribute('aria-expanded', String(shown));
-        buttons[side]?.setAttribute('aria-label', label);
-        if (buttons[side]) buttons[side].title = label;
-      }
+      root.classList.toggle('left-panel-hidden', !shown);
+      if (!button) return;
+      const label = IexaI18n.t('panel.toggleLabel', {
+        action: IexaI18n.t(shown ? 'panel.hide' : 'panel.show'),
+        side: IexaI18n.t('panel.left'),
+      });
+      button.setAttribute('aria-expanded', String(shown));
+      button.setAttribute('aria-label', label);
+      button.title = label;
     };
-    for (const side of ['left', 'right']) buttons[side]?.addEventListener('click', () => {
-      if (root.classList.contains('chat-focus-mode')) {
-        document.getElementById('chatFocusToggle')?.click();
-        root.classList.add('left-panel-hidden', 'right-panel-hidden');
-      }
-      root.classList.toggle(`${side}-panel-hidden`);
-      try { localStorage.setItem('iexa-panel-visibility', JSON.stringify({
-        left: !root.classList.contains('left-panel-hidden'), right: !root.classList.contains('right-panel-hidden'),
-      })); } catch {}
+    button?.addEventListener('click', () => {
+      shown = !shown;
       update();
+      try { localStorage.setItem(storageKey, JSON.stringify({ left: shown })); } catch { /* Keep the in-memory choice. */ }
     });
-    const observer = new MutationObserver(update);
-    observer.observe(root, { attributes: true, attributeFilter: ['class'] });
-    window.addEventListener('pagehide', () => observer.disconnect(), { once: true });
+    IexaI18n.onLocaleChange?.(update);
     update();
   }
   window.IexaPanelVisibility = Object.freeze({ init });

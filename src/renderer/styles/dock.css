@@ -10,25 +10,32 @@
   gap: 8px;
   box-sizing: border-box;
   width: calc(100% - var(--composer-inset, 48px));
-  margin: 0 auto;
-  padding: 8px 0 6px;
+  max-width: var(--composer-max, 780px);
+  margin: 0 auto 10px;
   flex: none;
 }
 
 .composer-dock[hidden] { display: none; }
 
-/* The pane above the input is a list, not a second card. It used to carry its
-   own border, fill and shadow, which read as a frame stacked on the composer's
-   frame; the only rectangle near the input should be the composer itself. */
+/* Keep the vertical padding inside each panel's glass edge. */
 .dock-panel {
   box-sizing: border-box;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  padding: 2px 0 4px;
+  padding: 10px 0;
   overflow: hidden;
   animation: dockIn 0.18s ease-out;
+}
+
+/* The queue uses the full composer width. The plan keeps its own centre
+   and measure as the checklist opens and the side panels move. */
+.dock-plan {
+  align-self: center;
+  width: min(94%, 640px);
+  padding: 8px clamp(10px, 2.5%, 16px) 10px;
+}
+
+.dock-plan :is(.dock-lead, .dock-dismiss) {
+  min-width: max-content;
+  min-height: max-content;
 }
 
 .message {

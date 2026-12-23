@@ -5,3 +5,19 @@
 .iexa-app-dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:22px}
 .iexa-app-dialog button{min-width:72px;padding:8px 16px;border:1px solid var(--border-color,#555);border-radius:8px;font:inherit;cursor:pointer;background:var(--bg-tertiary,#333);color:inherit}
 .iexa-app-dialog :focus-visible{outline:2px solid var(--accent,#8db8ff);outline-offset:3px}
+
+/* Pair the dialog action with its accent ink instead of the dark workbench fill. */
+[data-theme="light"] .iexa-app-dialog-actions .btn-primary {
+  --dialog-fill: var(--action-bg);
+  background: var(--dialog-fill);
+  color: var(--on-accent);
+  border-color: transparent;
+}
+[data-theme="light"] .iexa-app-dialog-actions .btn-primary:hover {
+  --dialog-fill: var(--action-bg-hover);
+}
+@supports (color: contrast-color(white)) {
+  [data-theme="light"][data-accent="custom"] .iexa-app-dialog-actions .btn-primary {
+    --on-accent: contrast-color(var(--dialog-fill));
+  }
+}

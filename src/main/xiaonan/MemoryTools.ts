@@ -21,7 +21,7 @@ export const XIAONAN_MEMORY_TOOLS: AgentToolDefinition[] = [
     parameters: {
       content: {
         type: 'string',
-        description: '要记住的事',
+        description: '要记住的事，不用每句都记',
       },
     },
     required: ['content'],

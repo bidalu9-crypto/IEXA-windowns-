@@ -119,6 +119,26 @@ async function assignSessionCategory(sessionId, categoryId) {
 }
 
 
+/** 把会话在项目和「无项目」之间搬。root 传 '' 就是移出项目、回到「无项目」分组。 */
+async function setSessionProject(sessionId, root) {
+  const resp = await fetch(`${API_BASE}/api/sessions/project`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId, root: root || '' }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || IexaI18n.t('session.projectChangeFailed'));
+  const cached = sessionsCache.find(session => session.id === sessionId);
+  if (cached) {
+    cached.projectRoot = data.projectRoot || '';
+    cached.projectName = data.projectRoot
+      ? (String(data.projectRoot).split(/[\\/]/).filter(Boolean).pop() || '')
+      : '';
+  }
+  renderSessionList();
+  return data;
+}
+
 /** Sessions whose assistant is composing an unprompted line right now. */
 const naturalSpeakingSessions = new Set();
 
@@ -136,7 +156,11 @@ function isNaturalSpeakingNow(sessionId) {
   if (!id) return false;
   if (naturalSpeakingSessions.has(id)) return true;
   const runtime = sessionRuntimes.get(id);
-  return runtime?.naturalPacing === true;
+  // naturalPacing covers the paced delivery; isProcessing covers the window
+  // between the user's send and the first segment arriving, when the model is
+  // still composing. Without the second half a reply to the user showed no
+  // typing mark until her first bubble landed.
+  return runtime?.naturalPacing === true || runtime?.isProcessing === true;
 }
 
 function setNaturalSpeaking(sessionId, speaking) {
@@ -160,7 +184,7 @@ function sessionVersion(session) {
   // read, so including it made every 1.5s poll look like a change and repaint
   // the sidebar. Message count plus the visible fields already move whenever
   // anything the list actually shows changes.
-  return `${Number(session?.lastMessageAt) || 0}:${Number(session?.messageCount) || 0}:${session?.title || ''}:${session?.archived === true}:${session?.pinned === true}:${Number(session?.pinnedAt) || 0}:${session?.locked === true}:${session?.projectRoot || ''}:${session?.categoryId || ''}:${session?.modelSelectionRequired === true}:${session?.modelBinding?.profileId || ''}`;
+  return `${session?.running === true}:${Number(session?.lastMessageAt) || 0}:${Number(session?.messageCount) || 0}:${session?.title || ''}:${session?.archived === true}:${session?.pinned === true}:${Number(session?.pinnedAt) || 0}:${session?.locked === true}:${session?.projectRoot || ''}:${session?.categoryId || ''}:${session?.modelSelectionRequired === true}:${session?.modelBinding?.profileId || ''}`;
 }
 
 function rememberSessionVersions(sessions) {
@@ -198,7 +222,8 @@ async function loadSessionList(allowMutation = false) {
       // right label.
       const naturalMode = window.IexaNaturalChat?.currentChatMode() === 'natural';
       const usable = sessionsCache.filter(sessionInCurrentMode);
-      const activeId = usable.find(session => session.id === data.activeSessionId)?.id || usable[0]?.id;
+      const activeId = usable.find(session => session.id === reloadView?.sessionId)?.id
+        || usable.find(session => session.id === data.activeSessionId)?.id || usable[0]?.id;
       if (activeId) await switchSession(activeId, false);
       else if (naturalMode) await window.IexaNaturalChat.applyMode('natural');
       else await createSession();
@@ -276,6 +301,9 @@ async function syncConversationMetadata(forceCurrentRefresh = false, forceSessio
     );
     if (shouldRefreshCurrent) {
       const runtime = sessionRuntimes.get(currentSessionId);
+      // The in-flight history request owns this view until it has applied its
+      // buffered frames. A second load could replace that queue mid-mount.
+      if (runtime?.loadingFrames) return;
       const liveDomOwned = Boolean(runtime?.liveTurnDomOwnedUntil && runtime.liveTurnDomOwnedUntil > Date.now());
       const startupHistoryLocked = Boolean(runtime?.startupHistoryLockUntil && runtime.startupHistoryLockUntil > Date.now());
       // The streamed DOM already holds every message the store knows about.
@@ -322,34 +350,26 @@ function queueConversationEvent(work) {
   conversationEventQueue = conversationEventQueue.then(work, work);
 }
 
-function beginMirroredTurn(sessionId) {
+function beginMirroredTurn(sessionId, restored = null) {
   if (!sessionId || sessionId !== currentSessionId || isProcessing) return;
   const runtime = runtimeForSession(sessionId);
-  runtime.isMirroredTurn = true;
-  // 刷新之后，这一轮已经由磁盘上的检查点渲染出来了，带 parkedTurn 标记。
-  // 直接接管那个气泡继续往里写，不要另开一个——否则同一段回复会出现两次。
+  const wasParked = runtime.pausedTurn || runtime.interruptedTurn;
+  beginChatTurn(runtime);
+  if (wasParked) window.syncPausedBanner?.();
   const last = chatMessages.lastElementChild;
-  const adopt = last
-    && last.classList.contains('message')
-    && last.classList.contains('assistant')
-    && last.dataset.parkedTurn === '1'
-    ? last
-    : null;
+  const adopt = restored?.bubble || (last?.classList.contains('message')
+    && last.classList.contains('assistant') && last.dataset.parkedTurn === '1' ? last : null);
   if (adopt) {
     currentAssistantMsg = adopt;
     delete adopt.dataset.parkedTurn;
     adopt.classList.add('is-streaming');
     adopt.classList.remove('is-filtered-out');
     adopt.dataset.liveSessionId = sessionId;
-    // 这一轮其实还在跑，不是中断，把「继续」横幅撤掉。
-    runtime.interruptedTurn = null;
-    window.syncPausedBanner?.();
   } else {
     currentAssistantMsg = addMessage('assistant', '', undefined, { streaming: true });
     currentAssistantMsg.dataset.liveSessionId = sessionId;
   }
-  currentAssistantMsg.dataset.thinkingLevel = currentThinkingLevel;
-  showWaitingIndicator();
+  currentAssistantMsg.dataset.thinkingLevel = restored?.message.thinkingLevel || currentThinkingLevel;
   currentToolBlocks = {};
   currentTaskToolCount = 0;
   currentTaskStartedAt = 0;
@@ -357,13 +377,108 @@ function beginMirroredTurn(sessionId) {
   if (currentTaskTimer) window.clearInterval(currentTaskTimer);
   currentTaskTimer = null;
   setProcessing(true);
+  if (restored) restoreLiveActivity(restored.message, restored.live);
+  else showWaitingIndicator();
   snapshotActiveSessionRuntime();
+}
+
+// Bind the already-rendered rows to their original call IDs. Replaying tool
+// events would duplicate cards, notifications and other live-only effects.
+function restoreLiveActivity(message, live) {
+  const bubble = currentAssistantMsg;
+  bubble.dataset.turnStartedAt = String(live.startedAt);
+  bubble.dataset.transcriptTurnId = live.turnId;
+  bubble._assistantText = message.content || '';
+  if (message.usage) handleUsage(message.usage);
+  else renderMessageUsage(ensureMessageUsage(bubble), null, null, undefined, { pending: true });
+
+  const items = message.transcript?.items || [];
+  const started = new Map(items.filter(item => item.type === 'tool').map(item => [item.callId, item.timestamp]));
+  const states = new Map(live.tools.map(tool => [tool.id, tool]));
+  const rows = new Map([...bubble.querySelectorAll('.tool-block')].map(block => [block.dataset.toolId, block]));
+  let hasActiveTool = false;
+  for (const call of message.toolCalls || []) {
+    const block = rows.get(call.id);
+    if (!block) continue;
+    const { state, partial } = states.get(call.id) || {};
+    const { id, name, args, result } = call;
+    block.dataset.startedAt = String(state?.startedAt || started.get(id) || live.startedAt);
+    block.dataset.toolName = name;
+    currentToolBlocks[id] = { block, name, argsText: partial ?? JSON.stringify(args),
+      fileChange: result?.fileChange, success: result?.success };
+    currentTaskToolCount++;
+    if (result) {
+      block.dataset.finishedAt = String(Number(block.dataset.startedAt) + (result.durationMs || 0));
+    } else {
+      hasActiveTool = true;
+      delete block.dataset.executionStatus; // history uses 'unknown' until the running state is attached
+      if (partial) handleToolInput(name, partial, id);
+      else handleToolComplete(id, name, args);
+      if (state) window.IexaToolLifecycleView.apply(block, state, setToolStepStatus);
+    }
+  }
+  const lastItem = items.at(-1);
+  const rails = [...bubble.querySelectorAll('.tool-steps')];
+  for (const rail of rails) {
+    if (lastItem?.type === 'tool' && rail === rails.at(-1)) rail.dataset.autoOpen = 'true';
+    refreshToolGroupSummary(rail);
+  }
+  if (rails.length) {
+    currentTaskSummary = rails.at(-1).querySelector('.task-summary');
+    beginTaskSummary();
+  }
+  if (lastItem?.type === 'thinking') {
+    const thinking = [...bubble.querySelectorAll('.thinking-block')].at(-1);
+    if (thinking) {
+      thinking.classList.remove('is-complete');
+      thinking.dataset.startedAt = String(lastItem.timestamp);
+      thinking.querySelector('summary')?.addEventListener('click', () => { thinking.dataset.userToggled = 'true'; });
+      thinking.open = true;
+      const content = thinking.querySelector('.thinking-content');
+      initializeThinkingAutoScroll(content);
+      if (content) content.scrollTop = content.scrollHeight;
+    }
+  } else if (!lastItem || (lastItem.type === 'tool' && !hasActiveTool)) {
+    showWaitingIndicator(lastItem ? 'analyzing' : 'waiting');
+  }
+}
+
+// Notifications carry no prompt or permission data. Re-read the dedicated
+// routes, and discard stale responses after a switch or a terminal frame.
+async function syncLiveInteractions(id, kind) {
+  const runtime = sessionRuntimes.get(id);
+  const token = runtime?.activeChatTurnToken;
+  const isCurrent = () => visibleSessionId === id && currentSessionId === id
+    && runtime?.isProcessing && runtime.activeChatTurnToken === token && sessionRuntimes.get(id) === runtime;
+  if (!isCurrent()) return;
+  if (kind !== 'permission') window.IexaQuestionCard?.syncPending(id, { ...questionCardOptions(), isCurrent });
+  if (kind === 'question' || !runtime.isMirroredTurn) return;
+  try {
+    const response = await fetch(`${API_BASE}/api/permissions?sessionId=${encodeURIComponent(id)}`, { cache: 'no-store' });
+    if (!response.ok) return;
+    const { permissions } = await response.json();
+    if (isCurrent()) for (const item of permissions || []) showPermissionDialog(item);
+  } catch { /* a subsequent event can refresh the pending list */ }
 }
 
 function applyMirroredStreamEvent(payload) {
   const sessionId = String(payload?.sessionId || '');
   const event = String(payload?.event || '');
-  if (!sessionId || sessionId !== currentSessionId) return;
+  const runtime = sessionRuntimes.get(sessionId);
+  if (!sessionId) return;
+  if (sessionId !== currentSessionId) {
+    // A reattached stream has no local fetch reader; keep its detached DOM
+    // current as well, including a terminal frame received while away.
+    if (runtime?.isMirroredTurn && !['permission_required', 'question_required'].includes(event)) {
+      withSessionRuntime(sessionId, () => applyMirroredStreamEvent(payload));
+    }
+    return;
+  }
+  if (runtime?.loadingFrames) { runtime.loadingFrames.push(payload); return; }
+  if (Number.isSafeInteger(payload.cursor) && runtime) {
+    if (payload.cursor <= runtime.streamCursor) return;
+    runtime.streamCursor = payload.cursor;
+  }
   if (event === 'turn_started') {
     beginMirroredTurn(sessionId);
     const level = normalizeThinkingLevel(payload.data?.thinkingLevel || currentThinkingLevel);
@@ -373,18 +488,19 @@ function applyMirroredStreamEvent(payload) {
     }
     return;
   }
-  const runtime = sessionRuntimes.get(sessionId);
-  // If the initial turn_started frame was missed during an SSE reconnect,
-  // recover the mirrored surface from the first subsequent stream frame.
-  if (!runtime?.isMirroredTurn) {
+  if (event === 'session_title') {
+    handleSessionTitle(sessionId, payload.data?.title, payload.data?.category);
+    return;
+  }
+  if (!sessionRuntimes.get(sessionId)?.isMirroredTurn) {
+    // Only live content can recover a missed turn_started. A delayed terminal,
+    // job update or usage frame after a Stop receipt must not reopen the turn.
+    if (!['text', 'text_delta', 'thinking', 'tool_start', 'tool_input', 'tool_complete',
+      'permission_required', 'question_required', 'retry'].includes(event)) return;
     beginMirroredTurn(sessionId);
     if (!sessionRuntimes.get(sessionId)?.isMirroredTurn) return;
   }
   handleSSEEvent(`event: ${event}\ndata: ${JSON.stringify(payload.data ?? {})}`, activeChatTurnToken);
-  if (event === 'done' || event === 'error' || event === 'cancelled') {
-    runtime.isMirroredTurn = false;
-    protectLiveTurnDom(sessionId);
-  }
   snapshotActiveSessionRuntime();
 }
 
@@ -400,8 +516,66 @@ function syncSubAgentView() {
   subAgentView.session(currentSessionId);
 }
 
+// Tab-local presentation only. The server remains the authority for whether a
+// turn exists and what it has produced. Match the turn ID before using folds.
+const RUNNING_VIEW_KEY = 'iexa.running-view';
+let reloadView = null;
+function rememberRunningView() {
+  try {
+    sessionStorage.removeItem(RUNNING_VIEW_KEY);
+    if (!isProcessing || !currentAssistantMsg || currentSessionId !== visibleSessionId) return;
+    const bubble = currentAssistantMsg;
+    const rails = [];
+    for (const rail of bubble.querySelectorAll('.tool-steps')) {
+      const choice = rail.querySelector('.task-summary')?.dataset;
+      if (choice?.userCollapsed || choice?.userExpanded) {
+        rails.push([rail.querySelector('.tool-block')?.dataset.toolId, choice.userExpanded === 'true']);
+      }
+    }
+    const details = [...bubble.querySelectorAll('.tool-block.is-expanded')]
+      .map(row => [row.dataset.toolId, row.dataset.activeToolTab]);
+    const thinking = [...bubble.querySelectorAll('.thinking-block')]
+      .map(block => block.dataset.userToggled === 'true' ? block.open : null);
+    const trajectory = document.getElementById('trajectoryView')?.hidden === false;
+    const top = trajectory || shouldFollowLatestMessage() ? null : visibleChatMessages.scrollTop;
+    sessionStorage.setItem(RUNNING_VIEW_KEY, JSON.stringify({ sessionId: currentSessionId,
+      turnId: bubble.dataset.transcriptTurnId, rails, details, thinking, trajectory, top }));
+  } catch { /* tab storage is optional */ }
+}
+
+function restoreRunningView(bubble, saved) {
+  const choices = new Map(saved.rails);
+  for (const rail of bubble.querySelectorAll('.tool-steps')) {
+    const id = rail.querySelector('.tool-block')?.dataset.toolId;
+    if (!choices.has(id)) continue;
+    const summary = rail.querySelector('.task-summary');
+    summary.dataset[choices.get(id) ? 'userExpanded' : 'userCollapsed'] = 'true';
+    refreshToolGroupSummary(rail);
+  }
+  for (const [id, tab] of saved.details) {
+    const block = currentToolBlocks[id]?.block;
+    if (!block) continue;
+    if (!block.classList.contains('is-expanded')) block.querySelector('.tool-header')?.click();
+    if (tab) window.IexaToolCard?.showTab(block, tab);
+  }
+  bubble.querySelectorAll('.thinking-block').forEach((block, index) => {
+    if (typeof saved.thinking[index] !== 'boolean') return;
+    block.dataset.userToggled = 'true';
+    block.open = saved.thinking[index];
+  });
+  if (saved.trajectory) window.IexaTrajectory?.setView('trajectory');
+}
+
 function startConversationSync() {
-  if (conversationEventSource) return;
+  if (conversationEventSource) return Promise.resolve();
+  try {
+    const saved = sessionStorage.getItem(RUNNING_VIEW_KEY);
+    sessionStorage.removeItem(RUNNING_VIEW_KEY);
+    if (saved && performance.getEntriesByType('navigation')[0]?.type === 'reload') {
+      const view = JSON.parse(saved);
+      if (view?.sessionId && Array.isArray(view.rails) && Array.isArray(view.details) && Array.isArray(view.thinking)) reloadView = view;
+    }
+  } catch { /* fall back to the active session */ }
   conversationEventSource = new EventSource(`${API_BASE}/api/session-events?clientId=${encodeURIComponent(conversationClientId)}&stream=delta`);
   conversationEventSource.addEventListener('subagent_changed', event => { try { subAgentView?.event(JSON.parse(event.data)); } catch { /* Ignore malformed transport. */ } });
   // Desktop delivery can succeed for one notice and fail for the next.
@@ -453,6 +627,11 @@ function startConversationSync() {
       await syncConversationMetadata(payload.sessionId === currentSessionId, payload.sessionId || '', payload.reason || '');
     });
   });
+  conversationEventSource.addEventListener('interaction_pending', event => {
+    let payload;
+    try { payload = JSON.parse(event.data); } catch { return; }
+    queueConversationEvent(() => syncLiveInteractions(payload.sessionId, payload.kind));
+  });
   conversationEventSource.addEventListener('session_stream', (event) => {
     let payload;
     try { payload = JSON.parse(event.data || '{}'); } catch { return; }
@@ -463,10 +642,18 @@ function startConversationSync() {
   // with the transcript still mounted, and forcing a refresh rebuilt the whole
   // DOM even when nothing had changed - that rewrite is what looked like the
   // chat reloading itself every time the window regained focus.
+  const subscribed = new Promise(resolve => {
+    // A slow or unavailable event connection must not block history forever.
+    const timeout = setTimeout(resolve, 1200);
+    conversationEventSource.addEventListener('open', () => {
+      clearTimeout(timeout);
+      resolve();
+    }, { once: true });
+  });
   let eventStreamOpened = false;
   conversationEventSource.onopen = () => {
-    if (!eventStreamOpened) { eventStreamOpened = true; return; }
-    syncConversationMetadata();
+    if (eventStreamOpened) queueConversationEvent(() => syncConversationMetadata());
+    eventStreamOpened = true;
   };
   conversationEventSource.onerror = () => { syncConversationMetadata(); };
 
@@ -479,6 +666,7 @@ function startConversationSync() {
     if (document.visibilityState === 'visible') { syncConversationMetadata(); syncSubAgentView(); }
   });
   window.addEventListener('focus', () => syncConversationMetadata());
+  return subscribed;
 }
 
 /**
@@ -492,8 +680,16 @@ function sessionChevronMarkup() {
     + '<svg class="ui-icon ui-icon-chevron-right session-chevron-closed" aria-hidden="true"><use href="#ui-chevron-right"></use></svg>';
 }
 
+let sessionMenuPress = null;
+
 function renderSessionList() {
-  document.querySelector('.session-menu')?.remove();
+  // Replacing a pressed button between pointerdown and click loses the click.
+  if (sessionMenuPress) {
+    sessionMenuPress.refresh = true;
+    return;
+  }
+  const previous = sessionsList.querySelector('.session-item.active')?.dataset.id;
+  const menu = document.querySelector('.session-menu');
   // The list is rebuilt wholesale: every node inside the scroller is replaced,
   // and the browser then re-anchors that scroller wherever it likes. That is the
   // jump felt on every click - one conversation, one view switch. Remember the
@@ -511,9 +707,10 @@ function renderSessionList() {
   const categories = naturalMode ? [] : sidebarCategories();
   // A named category has to render even while it is still empty, otherwise a
   // group created a moment ago looks like it was never saved.
-  if (scopedSessions.length === 0 && categories.length === 0) {
+  if (naturalMode && scopedSessions.length === 0) {
+    if (menu) closeSessionMenu();
     sessionsList.innerHTML = '<div class="sessions-empty">'
-      + (naturalMode ? '还没有小楠(Preview)' : IexaI18n.t('ui.2'))
+      + '还没有小楠(Preview)'
       + '</div>';
     restoreSidebarScroll(scroller, keptTop);
     return;
@@ -541,17 +738,18 @@ function renderSessionList() {
     const root = String(session.projectRoot || '').trim();
     const key = projectKey(root);
     if (!groups.has(key)) {
-      const name = String(session.projectName || '').trim()
-        || (root ? root.split(/[\\/]/).filter(Boolean).pop() : '')
-        || IexaI18n.t('session.noProjectFolder');
+      // 空 root 就是「无项目」：分组名固定走 i18n，不认 session.projectName。
+      // 旧数据里残留的项目名会让这个分组顶着项目名出现，看着就像那批会话被并进项目了。
+      const name = root
+        ? (String(session.projectName || '').trim() || root.split(/[\\/]/).filter(Boolean).pop() || root)
+        : IexaI18n.t('session.noProjectFolder');
       groups.set(key, { root, name, kind: root ? 'project' : 'uncategorized', sessions: [] });
     }
     groups.get(key).sessions.push(session);
   }
+  // Keep projects together and place standalone chats in the Recent section.
   const groupRank = group => (group.kind === 'category' ? 0 : group.kind === 'uncategorized' ? 2 : 1);
   const orderedGroups = [...groups.values()].sort((a, b) => {
-    // Named categories lead, project folders follow by name, and the bucket for
-    // conversations that belong to neither trails everything.
     const rank = groupRank(a) - groupRank(b);
     if (rank !== 0) return rank;
     return String(a.name).localeCompare(String(b.name), 'zh-CN');
@@ -574,16 +772,16 @@ function renderSessionList() {
     const runtime = sessionRuntimes.get(s.id);
     const selfPacing = runtime?.naturalPacing === true && runtime?.naturalUnprompted === true;
     const speaking = naturalSpeakingSessions.has(s.id) || s.speaking === true || selfPacing;
-    const running = !speaking && (runtime?.isProcessing === true || runtime?.naturalPacing === true);
+    const running = !speaking && (runtime?.isProcessing === true || runtime?.naturalPacing === true || (!runtime?.historyReady && s.running === true));
     const timeStr = formatTime(activityTime(s));
     return `
       <div class="session-item${active}${pinned}${running ? ' is-running' : ''}${speaking ? ' is-natural-speaking' : ''}" data-id="${escapeHtml(s.id)}">
-        <div class="session-item-info" data-ui-action="switchSession" data-ui-arg="${escapeHtml(s.id)}">
+        <div class="session-item-info" role="button" tabindex="0"${active ? ' aria-current="true"' : ''} data-ui-action="switchSession" data-ui-arg="${escapeHtml(s.id)}">
           <span class="session-item-title" data-sid="${escapeHtml(s.id)}" title="${escapeHtml(s.title)}" aria-label="${escapeHtml(s.title)}">${escapeHtml(s.title)}</span>
           <span class="session-item-time">${speaking ? '<i class="session-speaking-bars" title="' + IexaI18n.t('session.speaking') + '"><b></b><b></b><b></b></i>' : running ? '<i class="session-running-dot" title="' + IexaI18n.t('session.running') + '"></i>' : ''}${timeStr}</span>
         </div>
         ${pinned ? `<span class="session-pin-badge" role="img" aria-label="${IexaI18n.t('session.pinned')}" title="${IexaI18n.t('session.pinned')}" data-ui-action="switchSession" data-ui-arg="${escapeHtml(s.id)}">${uiIcon('pin')}</span>` : ''}
-        <button type="button" class="session-item-more" data-ui-action="openSessionMenu" data-session-menu="${escapeHtml(s.id)}" data-ui-arg="${escapeHtml(s.id)}" title="${IexaI18n.t('session.more')}" aria-label="${IexaI18n.t('session.more')}" aria-haspopup="menu" aria-expanded="false">${uiIcon('more')}</button>
+        <button type="button" class="session-item-more" data-ui-action="openSessionMenu" data-session-menu="${escapeHtml(s.id)}" data-ui-arg="${escapeHtml(s.id)}" title="${IexaI18n.t('session.more')}" aria-label="${IexaI18n.t('session.more')}" aria-haspopup="menu" aria-expanded="${menu?.dataset.sessionId === s.id}">${uiIcon('more')}</button>
       </div>`;
   };
   const collapsedProjects = readCollapsedProjects();
@@ -605,16 +803,32 @@ function renderSessionList() {
       ? `<button type="button" class="session-project-tool" data-category-rename="${escapeHtml(group.root)}" title="${IexaI18n.t('session.categoryRename')}" aria-label="${IexaI18n.t('session.categoryRename')}">${uiIcon('edit')}</button>` +
         `<button type="button" class="session-project-tool is-danger" data-category-delete="${escapeHtml(group.root)}" title="${IexaI18n.t('session.categoryDelete')}" aria-label="${IexaI18n.t('session.categoryDelete')}">${uiIcon('trash')}</button>`
       : '';
-    const groupIcon = group.kind === 'uncategorized' || group.kind === 'natural' ? 'chat' : 'folder';
-    return `<section class="session-project-group${collapsed ? ' is-collapsed' : ''}${naturalMode ? ' is-natural' : ''}" data-project-root="${escapeHtml(group.root)}">
+    const recent = group.kind === 'uncategorized';
+    const label = recent ? escapeHtml(IexaI18n.t('sidebar.recent')) : title;
+    return `<section class="session-project-group${recent ? ' recent-group' : ''}${collapsed ? ' is-collapsed' : ''}${naturalMode ? ' is-natural' : ''}" data-project-root="${escapeHtml(group.root)}">
       <div class="session-project-head">
-        <button type="button" class="session-project-heading" data-project-toggle="${escapeHtml(group.root)}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${title}">${sessionChevronMarkup()}${uiIcon(groupIcon)}<span>${escapeHtml(group.name || IexaI18n.t('session.noProjectFolder'))}</span><b>${sorted.length}</b></button>
+        <button type="button" class="session-project-heading" data-project-toggle="${escapeHtml(group.root)}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${title}">${sessionChevronMarkup()}<span>${label}</span><b>${sorted.length}</b></button>
         ${groupTools}
       </div>
-      <div class="session-project-items">${sorted.map(renderItem).join('')}</div>
+      <div class="group-fold"${collapsed ? ' inert' : ''}><div class="session-project-items">${sorted.map(renderItem).join('')}</div></div>
     </section>`;
-  }).join('');
+  }).join('') + (!orderedGroups.length
+    ? '<div class="recent-label">' + IexaI18n.t('sidebar.recent') + '</div><div class="sessions-empty">' + IexaI18n.t('ui.2') + '</div>' : '');
+  if (previous && previous !== currentSessionId) {
+    sessionsList.querySelector('.session-item.active')?.classList.add('is-selected-now');
+  }
   restoreSidebarScroll(scroller, keptTop);
+  if (menu) {
+    // The popup lives outside the list. Keep its DOM and keyboard focus, but
+    // anchor it to the replacement button for the same session, not row index.
+    const button = sessionsList.querySelector('.session-item-more[aria-expanded="true"]');
+    const session = scopedSessions.find(item => item.id === menu.dataset.sessionId);
+    if (!button || button.closest('[inert]') || !session || menu.dataset.actions !== sessionMenuActionsKey(session)) {
+      closeSessionMenu();
+    } else {
+      positionSessionMenu(menu, button);
+    }
+  }
 }
 
 /** Put the sidebar back where the reader had it after the list was rebuilt. */
@@ -640,7 +854,8 @@ function closeSessionMenu(restoreFocus = false) {
   document.removeEventListener('pointerdown', sessionMenuOutside, true);
   document.removeEventListener('keydown', sessionMenuKeyboard, true);
   window.removeEventListener('resize', sessionMenuViewportChanged);
-  window.removeEventListener('scroll', sessionMenuViewportChanged, true);
+  window.removeEventListener('scroll', sessionMenuViewportChanged);
+  document.getElementById('sidebarScroll')?.removeEventListener('scroll', sessionMenuViewportChanged);
 }
 
 function sessionMenuOutside(event) {
@@ -662,7 +877,35 @@ function sessionMenuKeyboard(event) {
   items[next].focus({ preventScroll: true });
 }
 
-function sessionMenuViewportChanged() { closeSessionMenu(); }
+function sessionMenuViewportChanged(event) {
+  // Restoring the sidebar after a render can queue a scroll at the same offset.
+  if (event.type === 'scroll' && event.target.id === 'sidebarScroll') {
+    const menu = document.querySelector('.session-menu');
+    if (menu && Number(menu.dataset.sidebarTop) === event.target.scrollTop) return;
+  }
+  closeSessionMenu();
+}
+
+// Status, timestamps and message counts can change on every stream update.
+// Only invalidate a live menu if the available actions actually change.
+function sessionMenuActionsKey(session) {
+  return JSON.stringify([session.locked === true, session.pinned === true, session.categoryId || '',
+    session.projectRoot || '', typeof projectRoot === 'string' ? projectRoot : '',
+    document.documentElement.lang, sidebarCategories().map(item => [item.id, item.name])]);
+}
+
+function positionSessionMenu(menu, button) {
+  const rect = button.getBoundingClientRect();
+  const width = Math.min(184, window.innerWidth - 16);
+  menu.style.width = `${width}px`;
+  const height = menu.offsetHeight;
+  const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+  let top = rect.bottom + 6;
+  if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - height - 6);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  menu.dataset.sidebarTop = String(document.getElementById('sidebarScroll')?.scrollTop || 0);
+}
 
 function openSessionMenu(sessionId, trigger) {
   const button = trigger || (typeof sessionId === 'string'
@@ -686,6 +929,13 @@ function openSessionMenu(sessionId, trigger) {
   // Categories belong to the standard list. A natural conversation lives outside
   // them, so filing it into one would make it appear in the other sidebar.
   const naturalMode = window.IexaNaturalChat?.currentChatMode() === 'natural';
+  // 项目归属由右键菜单直接改，不经过「打开项目」这个动作：
+  // 有归属的会话可以一键移出，没有归属的可以归到当前打开的项目。
+  const sessionProject = String(currentSession?.projectRoot || '').trim();
+  const openedProject = typeof projectRoot !== 'undefined' ? String(projectRoot || '') : '';
+  const projectButtons = naturalMode ? '' : (sessionProject
+    ? `<button type="button" role="menuitem" class="session-menu-item" data-ui-action="detachSessionProject" data-ui-arg="${escapeHtml(id)}">${uiIcon('chat')}<span>${IexaI18n.t('session.removeFromProject')}</span></button>`
+    : `<button type="button" role="menuitem" class="session-menu-item${openedProject ? '' : ' is-disabled'}" data-ui-action="attachSessionProject" data-ui-arg="${escapeHtml(id)}"${openedProject ? '' : ' disabled aria-disabled="true"'}>${uiIcon('folder')}<span>${IexaI18n.t('session.addToProject')}</span></button>`);
   const categoryButtons = naturalMode ? '' : [{ id: '', name: IexaI18n.t('session.noProject') }, ...sidebarCategories()]
     .map(entry => `<button type="button" role="menuitemradio" aria-checked="${entry.id === currentCategory ? 'true' : 'false'}"
         class="session-menu-item${entry.id === currentCategory ? ' is-checked' : ''}"
@@ -696,29 +946,24 @@ function openSessionMenu(sessionId, trigger) {
     <button type="button" role="menuitem" class="session-menu-item" data-ui-action="startRename" data-ui-arg="${escapeHtml(id)}">${uiIcon('edit')}<span>${IexaI18n.t('session.rename')}</span></button>
     <button type="button" role="menuitem" class="session-menu-item" data-ui-action="toggleSessionPin" data-ui-arg="${escapeHtml(id)}">${uiIcon('pin')}<span>${pinLabel}</span></button>
     <button type="button" role="menuitem" class="session-menu-item" data-ui-action="archiveSession" data-ui-arg="${escapeHtml(id)}">${uiIcon('archive')}<span>${IexaI18n.t('session.archive')}</span></button>
-    <div class="session-menu-sep" role="separator"></div>
+    ${projectButtons ? `${projectButtons}<div class="session-menu-sep" role="separator"></div>` : ''}
     ${categoryButtons ? `<div class="session-menu-label">${IexaI18n.t('session.moveToCategory')}</div>
     ${categoryButtons}
     <div class="session-menu-sep" role="separator"></div>` : ''}
     <button type="button" role="menuitem" class="session-menu-item is-danger${locked ? ' is-disabled' : ''}" data-ui-action="deleteSession" data-ui-arg="${escapeHtml(id)}"${locked ? ' disabled aria-disabled="true"' : ''}>${uiIcon('trash')}<span>${IexaI18n.t('session.delete')}</span></button>`;
+  menu.dataset.sessionId = id;
+  menu.dataset.actions = sessionMenuActionsKey(session);
   document.body.appendChild(menu);
   button.setAttribute('aria-expanded', 'true');
-
-  const rect = button.getBoundingClientRect();
-  const width = Math.min(184, window.innerWidth - 16);
-  menu.style.width = `${width}px`;
-  const height = menu.offsetHeight;
-  const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
-  let top = rect.bottom + 6;
-  if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - height - 6);
-  menu.style.left = `${Math.round(left)}px`;
-  menu.style.top = `${Math.round(top)}px`;
+  positionSessionMenu(menu, button);
   menu.querySelector('.session-menu-item')?.focus({ preventScroll: true });
 
   document.addEventListener('pointerdown', sessionMenuOutside, true);
   document.addEventListener('keydown', sessionMenuKeyboard, true);
   window.addEventListener('resize', sessionMenuViewportChanged);
-  window.addEventListener('scroll', sessionMenuViewportChanged, true);
+  // Do not capture scrolls from the transcript or streaming tool output.
+  window.addEventListener('scroll', sessionMenuViewportChanged);
+  document.getElementById('sidebarScroll')?.addEventListener('scroll', sessionMenuViewportChanged, { passive: true });
   return true;
 }
 
@@ -727,7 +972,7 @@ function openSessionMenu(sessionId, trigger) {
 // which matters because clicking the title swaps in a rename input.
 function armSessionTitleMarquee(title) {
   if (!title || title.classList.contains('is-marquee')) return;
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  if (window.IexaMotion?.reduced() ?? window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
   const overflow = title.scrollWidth - title.clientWidth;
   if (overflow <= 2) return;
   const distance = overflow + 12;
@@ -894,7 +1139,9 @@ async function createSession() {
       syncSubAgentView();
       sessionRuntimes.set(currentSessionId, { fragment: document.createDocumentFragment(), historyReady: true, isProcessing: false, currentToolBlocks: {}, promptQueue: [] });
       mountSessionRuntime(currentSessionId);
-      clearChat();
+      // Clear the context ring before repainting: an empty session must show 0%
+      // even if showWelcome() or the metadata sync races ahead of the SSE.
+      applySessionContextStatus(currentSessionId, null);
       showWelcome();
       setProcessing(false);
       snapshotActiveSessionRuntime();
@@ -907,23 +1154,15 @@ async function createSession() {
   } finally { endSessionMutation(); }
 }
 
-function applySessionProject(project) {
-  if (!project) return;
-  projectRoot = project.root || null;
-  projectName = project.name || null;
-  projectRecent = project.recent || projectRecent;
-  if (typeof syncIDEProject === 'function') void syncIDEProject();
-  filesCurrentPath = '.'; filesLastSig = ''; gitStatusSignature = ''; gitLoadEpoch++;
-  if (projectRoot) loadFilesList('.', false); else showFilesEmpty(projectRecent);
-  window.syncHeroWorkspace?.();
-}
-
 function activateCachedSession(id) {
   const run = async () => {
     const response = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(id)}/activate`, { method: 'POST' });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || IexaI18n.t('session.switchFailed'));
-    if (visibleSessionId === id) { activatedSessionId = id; applySessionProject(data.project); }
+    // 激活只记录「哪条会话是当前会话」，绝不碰文件面板的项目：会话决定模型在
+    // 哪个根里干活，面板归用户自己点。以前这里顺手 applySessionProject，切到一条
+    // 没绑项目的会话就等于把面板关掉，模型下一句就回「你还没打开项目」。
+    if (visibleSessionId === id) activatedSessionId = id;
     return data;
   };
   const queued = sessionActivationQueue.then(run, run);
@@ -991,7 +1230,7 @@ function renderHistoryMessage(msg, messageIndex) {
             thinkBlock.className = 'thinking-block is-complete';
             thinkBlock.open = false;
             thinkBlock._reasoning = String(msg.thinking);
-            const level = normalizeThinkingLevel(msg.thinkingLevel || currentThinkingLevel);
+            const level = thinkingLevelForDisplay(msg.thinkingLevel || currentThinkingLevel);
             thinkBlock.dataset.thinkingLevel = level;
             thinkBlock.innerHTML = `<summary>${uiIcon('brain')}<span class="thinking-title">${IexaI18n.t('msg.thinking')}</span><span class="thinking-effort">${escapeHtml(thinkingEffortLabelFor(level))}</span><span class="thinking-token-count">0</span><span class="thinking-chevron" aria-hidden="true"></span></summary><pre class="thinking-content"></pre>`;
             window.IexaChatActivity.prepareThinking(thinkBlock);
@@ -1193,6 +1432,7 @@ async function loadEarlierHistory(sessionId) {
 }
 
 async function switchSession(id, updateList = true) {
+  const switching = visibleSessionId && visibleSessionId !== id;
   // 从别的视图点一条会话，就该看到那段对话。必须放在最前面：点的正好是当前
   // 这一条时，下面第一行就 return 了，晚一步就什么都不会发生——那正是「还得
   // 先去点一下『对话』」。
@@ -1254,6 +1494,7 @@ async function switchSession(id, updateList = true) {
       }
     }
     syncActiveSessionUI();
+    if (targetRuntime.pausedTurn || targetRuntime.interruptedTurn) window.syncPausedBanner?.();
     refreshModelSelector().catch(() => {});
     if (activatedSessionId !== id) activateCachedSession(id).catch(error => console.error('Failed to activate session:', error));
   } else {
@@ -1267,7 +1508,11 @@ async function switchSession(id, updateList = true) {
     chatMessages.appendChild(loading);
     setProcessing(false);
 
-  // Load messages
+  // A session switch can overlap the initial history read even after boot.
+  // Buffer its stream until the matching snapshot has finished mounting.
+  const frames = [];
+  let restoreTop = null;
+  targetRuntime.loadingFrames = frames;
   try {
     const metadataRevision = sessionMetadataRevision;
     const resp = await fetch(`${API_BASE}/api/sessions/${id}`);
@@ -1282,15 +1527,27 @@ async function switchSession(id, updateList = true) {
       loading.remove();
       return;
     }
-    applySessionProject(data.project);
+    // 切会话不碰文件面板：会话详情里没有 project 字段，也不该有。
+    // 面板的项目只有两种来源——用户自己打开/关闭，或者启动时读一次服务器状态。
     // The session carries its request size across restarts; paint it before the
     // first turn of this process instead of leaving the ring at zero.
     applySessionContextStatus(id, data.context || null);
     clearChat();
     targetRuntime.fragment.replaceChildren();
-    targetRuntime.historyReady = true;
+    targetRuntime.streamCursor = data.streamCursor;
     targetRuntime.historyRenderedCount = 0;
     const msgs = data.messages || [];
+    const tail = msgs.at(-1);
+    // Old servers have no live projection; a checkpoint alone is not proof
+    // of an interruption. Check the agent before ever showing a resume CTA.
+    if (data.running == null && tail?.status === 'running') {
+      const state = await fetch(`${API_BASE}/api/agent/state?sessionId=${encodeURIComponent(id)}`, { cache: 'no-store' });
+      if (!state.ok) throw new Error(`State HTTP ${state.status}`);
+      data.running = (await state.json()).running;
+      if (viewEpoch !== sessionViewEpoch || visibleSessionId !== id || targetRuntime.isProcessing) return;
+    }
+    const live = data.running && tail?.role === 'assistant' && tail.status === 'running'
+      ? data.live || { turnId: tail.transcript?.turnId || '', startedAt: tail.timestamp, tools: [] } : null;
 
     // A model selection may complete while a large transcript downloads.
     if (data.session && metadataRevision === sessionMetadataRevision && !sessionMutationDepth) {
@@ -1360,33 +1617,28 @@ async function switchSession(id, updateList = true) {
       }
       targetRuntime.historyMessages = msgs;
       targetRuntime.historyTotal = msgs.length;
-      // A plan is live progress, not a record. Rebuild it only when this
-      // session actually has a turn running right now; a finished turn's plan
-      // was resurrecting on every reload and page restore, frozen on whatever
-      // step was reported first.
-      window.IexaPlanDock?.setTodos(id, window.IexaPlanDock.extractTodos(msgs), { live: targetRuntime.isProcessing === true });
       targetRuntime.historyStartIndex = startIndex;
       updateHistorySpacer(targetRuntime);
       targetRuntime.historyRenderedCount = msgs.length - startIndex;
       if (startIndex > 0) showLoadEarlierAffordance(id, targetRuntime);
-      // A turn that was still running when the process died is now on disk as
-      // `interrupted`. Surface it so the user can continue instead of assuming
-      // the work was lost.
-      const lastAssistant = [...msgs].reverse().find((m) => m.role === 'assistant');
-      const unfinished = lastAssistant && ['running', 'paused', 'interrupted'].includes(lastAssistant.status);
-      targetRuntime.interruptedTurn = unfinished ? {
-        status: lastAssistant.status,
-        toolCalls: (lastAssistant.toolCalls || []).filter((tc) => tc.result).length,
-        at: Number(lastAssistant.timestamp) || 0,
-      } : null;
-      // Mark the restored bubble so 继续 revives it instead of appending a new one.
-      if (unfinished) {
-        const bubbles = chatMessages.querySelectorAll('.message.assistant');
-        const lastBubble = bubbles[bubbles.length - 1];
-        if (lastBubble) lastBubble.dataset.parkedTurn = '1';
+      const bubble = [...chatMessages.querySelectorAll(':scope > .message.assistant')].at(-1);
+      if (live) {
+        beginMirroredTurn(id, { bubble, message: tail, live });
+        if (reloadView?.sessionId === id && live.turnId && reloadView.turnId === live.turnId) {
+          if (Number.isFinite(reloadView.top)) restoreTop = reloadView.top;
+          restoreRunningView(currentAssistantMsg, reloadView);
+        }
+        // Never resurrect the last completed turn's plan in a new turn.
+        window.IexaPlanDock?.setTodos(id, window.IexaPlanDock.extractTodos([tail]), { live: true });
+      } else if (!data.running && tail?.role === 'assistant' && ['running', 'paused', 'interrupted'].includes(tail.status)) {
+        const toolCalls = (tail.toolCalls || []).filter(tc => tc.result).length;
+        if (tail.status === 'paused') targetRuntime.pausedTurn = { toolCalls };
+        else targetRuntime.interruptedTurn = { status: tail.status, toolCalls, at: Number(tail.timestamp) || 0 };
+        if (bubble) bubble.dataset.parkedTurn = '1';
       }
       window.syncPausedBanner?.();
     }
+    targetRuntime.historyReady = true;
   } catch (err) {
     console.error('Failed to load messages:', err);
     if (viewEpoch !== sessionViewEpoch || visibleSessionId !== id || targetRuntime.isProcessing || targetRuntime.historyReady) {
@@ -1399,19 +1651,28 @@ async function switchSession(id, updateList = true) {
     retry.textContent = IexaI18n.t('session.loadFailed');
     retry.addEventListener('click', () => switchSession(id));
     chatMessages.appendChild(retry);
+  } finally {
+    if (targetRuntime.loadingFrames === frames) delete targetRuntime.loadingFrames;
+  }
+  if (targetRuntime.historyReady && viewEpoch === sessionViewEpoch && visibleSessionId === id) {
+    for (const payload of frames) applyMirroredStreamEvent(payload);
+  }
+  if (reloadView?.sessionId === id) reloadView = null;
+  if (restoreTop !== null && targetRuntime.isProcessing) {
+    stopFollowingLatestMessage();
+    visibleChatMessages.scrollTop = restoreTop;
+    restoreSessionScroll(id, restoreTop);
+  } else {
+    scrollHistoryToLatest(id);
   }
   snapshotActiveSessionRuntime();
-  scrollHistoryToLatest(id);
   }
 
   // Reconcile live ask_user cards when re-opening a conversation that is still running.
-  if (window.IexaQuestionCard && runtimeForSession(id)?.isProcessing) {
-    window.IexaQuestionCard.syncPending(id, Object.assign(questionCardOptions(), {
-      isCurrent: () => visibleSessionId === id && currentSessionId === id,
-    }));
-  }
+  if (runtimeForSession(id)?.isProcessing) void syncLiveInteractions(id);
 
   // The composer always describes the selected conversation's pinned route.
+  if (switching && visibleSessionId === id) window.IexaSidebar?.switchChat();
   refreshModelSelector().catch(() => {});
 
   if (updateList) renderSessionList();
@@ -1528,7 +1789,6 @@ function detachVisible() {
   window.IexaPlanDock?.selectSession('');
   window.syncPausedBanner?.();
 }
-window.IexaSessionView = { detachVisible, clearChat, showWelcome, isNaturalSpeakingNow };
 
 /**
  * Remove transcript DOM from a branch point, without refetching the session.
@@ -1592,13 +1852,7 @@ function showWelcome() {
     <div class="welcome">
       <div class="welcome-head">
         <img class="welcome-logo" src="mobile-pair-logo.png" width="34" height="34" alt="iExA">
-        <h2>${IexaI18n.t('ui.9')}</h2>
-      </div>
-      <p>${IexaI18n.t('ui.10')}</p>
-      <div class="quick-actions">
-        <button class="quick-btn" data-ui-action="sendQuick" data-ui-arg="${IexaI18n.t('quick.listFiles')}">${uiIcon('folder')}<span>${IexaI18n.t('ui.11')}</span></button>
-        <button class="quick-btn" data-ui-action="sendQuick" data-ui-arg="${IexaI18n.t('quick.systemInfo')}">${uiIcon('monitor')}<span>${IexaI18n.t('ui.12')}</span></button>
-        <button class="quick-btn" data-ui-action="sendQuick" data-ui-arg="${IexaI18n.t('quick.pythonServer')}">${uiIcon('code')}<span>${IexaI18n.t('ui.13')}</span></button>
+        <h2 data-i18n="ui.startNow">${IexaI18n.t('ui.startNow')}</h2>
       </div>
     </div>
   `;
@@ -1607,7 +1861,16 @@ function showWelcome() {
 
 // Event: New session button
 function installSessionListControls() {
-  newSessionBtn.addEventListener('click', () => createSession());
+  newSessionBtn.addEventListener('click', () => {
+    if (!chatViewIsActive()) document.querySelector('.nav-btn[data-view="chat"]')?.click();
+    closeMobileDrawers();
+    void createSession();
+  });
+  sessionsList?.addEventListener('keydown', event => {
+    if (!event.target.matches('.session-item-info') || !['Enter', ' '].includes(event.key)) return;
+    event.preventDefault();
+    event.target.click();
+  });
   sessionsList?.addEventListener('pointerover', event => {
     const title = event.target.closest?.('.session-item-title');
     if (!title || !sessionsList.contains(title)) return;
@@ -1620,7 +1883,24 @@ function installSessionListControls() {
     if (event.relatedTarget && title.contains(event.relatedTarget)) return;
     disarmSessionTitleMarquee(title);
   });
-  sessionsList?.addEventListener('scroll', () => closeSessionMenu(), { passive: true });
+  sessionsList?.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !event.isPrimary || !event.target.closest?.('.session-item-more')) return;
+    const press = { refresh: false };
+    sessionMenuPress = press;
+    const release = () => {
+      window.removeEventListener('pointerup', release, true);
+      window.removeEventListener('pointercancel', release, true);
+      window.removeEventListener('blur', release);
+      // Let the click and its delegated action run before swapping the row.
+      setTimeout(() => {
+        if (sessionMenuPress === press) sessionMenuPress = null;
+        if (press.refresh) renderSessionList();
+      }, 0);
+    };
+    window.addEventListener('pointerup', release, true);
+    window.addEventListener('pointercancel', release, true);
+    window.addEventListener('blur', release);
+  });
   // Fold / unfold one project group. Toggled on the live node rather than by
   // re-rendering: a re-render would reset the sidebar scroll offset and blink
   // every other row, which is exactly the kind of jitter a sidebar should not
@@ -1655,9 +1935,11 @@ function installSessionListControls() {
       return;
     }
     const heading = event.target.closest?.('[data-project-toggle]');
-    if (!heading || !sessionsList.contains(heading)) return;    const group = heading.closest('.session-project-group');
+    if (!heading || !sessionsList.contains(heading)) return;
+    const group = heading.closest('.session-project-group');
     if (!group) return;
     const collapsed = group.classList.toggle('is-collapsed');
+    group.querySelector('.group-fold').inert = collapsed;
     heading.setAttribute('aria-expanded', String(!collapsed));
     const key = String(heading.dataset.projectToggle || '').toLowerCase();
     const stored = readCollapsedProjects();
@@ -1673,6 +1955,7 @@ function installSessionListControls() {
 
 // Called once from app.js init(); the module installs no listeners on load.
 function initSessionListModule() {
+  window.IexaSessionView = { detachVisible, clearChat, showWelcome, isNaturalSpeakingNow };
   installSubAgentLinkBridge();
   installSessionListControls();
   // Standard / natural switching. Installed before the first render so the

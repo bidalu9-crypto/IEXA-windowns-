@@ -129,7 +129,11 @@ export class ProcessManager {
     if (!fsSync.existsSync(cwd) || !fsSync.statSync(cwd).isDirectory()) {
       throw new Error(`Command working directory does not exist: ${cwd}`);
     }
-    const env: NodeJS.ProcessEnv = { ...process.env, IEXA_WORKSPACE: cwd, PYTHONIOENCODING: 'utf-8' };
+    // IEXA_WORKSPACE is the state root (sessions / memory / traces / the Electron
+    // profile). Never overwrite an inherited value with the command's cwd: a child
+    // started from a shell opened in the source checkout used to inherit the repo
+    // root as its workspace and scatter .iexa-* dirs through the checkout.
+    const env: NodeJS.ProcessEnv = { ...process.env, IEXA_WORKSPACE: process.env.IEXA_WORKSPACE || cwd, PYTHONIOENCODING: 'utf-8' };
     if (process.platform !== 'win32') {
       return { child: spawn('/bin/sh', ['-lc', command], { cwd, env, windowsHide: true, detached: true }) };
     }

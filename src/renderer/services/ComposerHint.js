@@ -115,10 +115,11 @@ function positionComposerHint() {
   if (!wrapper) return;
   const outer = wrapper.getBoundingClientRect();
   const inner = input.getBoundingClientRect();
-  hint.style.left = (inner.left - outer.left) + 'px';
-  hint.style.top = (inner.top - outer.top) + 'px';
-  hint.style.width = inner.width + 'px';
-  hint.style.height = Math.max(20, Math.min(inner.height, 34)) + 'px';
+  const scale = input.currentCSSZoom || 1;
+  hint.style.left = (inner.left - outer.left) / scale + 'px';
+  hint.style.top = (inner.top - outer.top) / scale + 'px';
+  hint.style.width = inner.width / scale + 'px';
+  hint.style.height = Math.max(20, Math.min(inner.height / scale, 34)) + 'px';
 }
 
 function paintComposerHint(text, animate) {

@@ -233,6 +233,7 @@ function initBalanceView() {
     popover.hidden = !balanceView.open;
     chip.setAttribute('aria-expanded', String(balanceView.open));
     if (balanceView.open) {
+      globalThis.IexaComposerMenu?.closeOthers('balancePopover');
       balanceView.renderedData = balanceView.data;
       renderBalancePopover(balanceView.data);
       if (!balanceView.data && !balanceView.loading) refreshBalance(true);

@@ -13,14 +13,12 @@
   #view-chat.is-welcome .hero-workspace {
     position: relative;
     display: flex;
-    width: calc(100% - 48px);
-    max-width: 780px;
+    width: calc(100% - var(--composer-inset, 48px));
+    max-width: var(--composer-max, 780px);
     margin: 22px auto 8px;
     padding-left: 8px;
     min-width: 0;
   }
-  /* The chip now owns the gap above the card. */
-  #view-chat.is-welcome .chat-input-area { margin-top: 0; }
 }
 
 .hero-workspace-chip {

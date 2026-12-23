@@ -26,6 +26,7 @@ interface TerminalSessionRecord {
   dataSubscription?: { dispose(): void };
   exitSubscription?: { dispose(): void };
   exitWaiters: Array<() => void>;
+  outputWaiters: Set<() => void>;
 }
 
 export interface TerminalSessionInfo {
@@ -45,6 +46,10 @@ const MAX_ENDED_SESSION_HISTORY = 20;
 export const DEFAULT_MAX_ACTIVE_TERMINALS = 8;
 const MAX_OUTPUT_CHUNKS = 4096;
 
+function gridDimension(value: number | undefined, min: number, max: number, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) ? Math.max(min, Math.min(max, Math.floor(value))) : fallback;
+}
+
 /**
  * Persistent shell processes for the desktop terminal workbench. The process
  * owns its cwd and environment, so state such as `cd`, variables and activated
@@ -57,22 +62,24 @@ export class TerminalManager {
     if (!Number.isSafeInteger(maxActive) || maxActive < 1) throw new RangeError('maxActive must be a positive integer');
   }
 
-  create(cwd: string, requestedShell?: string): TerminalSessionInfo {
+  create(cwd: string, requestedShell?: string, size?: { cols?: number; rows?: number }): TerminalSessionInfo {
     this.trimSessions();
     if ([...this.sessions.values()].filter((record) => record.endedAt === undefined).length >= this.maxActive) {
       throw new Error(`Active terminal limit reached (${this.maxActive})`);
     }
     const shell = this.resolveShell(requestedShell);
     const command = this.commandFor(shell);
-    const cols = 120; const rows = 32;
-    const env = Object.fromEntries(Object.entries({ ...process.env, IEXA_WORKSPACE: cwd, PYTHONIOENCODING: 'utf-8' }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+    const cols = gridDimension(size?.cols, 20, 500, 120);
+    const rows = gridDimension(size?.rows, 5, 300, 32);
+    // Same rule as ProcessManager: the inherited workspace wins over the pty's cwd.
+    const env = Object.fromEntries(Object.entries({ ...process.env, IEXA_WORKSPACE: process.env.IEXA_WORKSPACE || cwd, PYTHONIOENCODING: 'utf-8' }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
     const pty = spawnPty(command.file, command.args, {
       name: 'xterm-256color', cols, rows, cwd, env,
       useConpty: process.platform === 'win32',
     });
     const record: TerminalSessionRecord = {
       id: crypto.randomUUID(), shell, cwd, pty, createdAt: Date.now(), chunks: [], outputBytes: 0, nextSeq: 1, cols, rows,
-      exitWaiters: [],
+      exitWaiters: [], outputWaiters: new Set(),
     };
     this.sessions.set(record.id, record);
     record.dataSubscription = pty.onData((value) => this.append(record, value));
@@ -94,6 +101,25 @@ export class TerminalManager {
     };
   }
 
+  // Long-poll only while idle. A keystroke's echo wakes the reader immediately.
+  waitForOutput(id: string, after: number, signal: AbortSignal): Promise<void> {
+    const record = this.get(id);
+    if (signal.aborted || record.endedAt !== undefined || record.stopping || after !== record.nextSeq - 1) {
+      return Promise.resolve();
+    }
+    return new Promise<void>(resolve => {
+      const wake = () => {
+        clearTimeout(timer);
+        record.outputWaiters.delete(wake);
+        signal.removeEventListener('abort', wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, 10_000);
+      record.outputWaiters.add(wake);
+      signal.addEventListener('abort', wake, { once: true });
+    });
+  }
+
   write(id: string, input: string, appendNewline = false): void {
     const record = this.get(id);
     if (record.endedAt !== undefined || record.stopping) throw new Error('终端会话已结束。');
@@ -105,8 +131,8 @@ export class TerminalManager {
   resize(id: string, cols: number, rows: number): void {
     const record = this.get(id);
     if (record.endedAt !== undefined || record.stopping) return;
-    record.cols = Math.max(20, Math.min(500, Math.floor(cols)));
-    record.rows = Math.max(5, Math.min(300, Math.floor(rows)));
+    record.cols = gridDimension(cols, 20, 500, record.cols);
+    record.rows = gridDimension(rows, 5, 300, record.rows);
     record.pty.resize(record.cols, record.rows);
   }
 
@@ -128,6 +154,7 @@ export class TerminalManager {
       }
       record.dataSubscription?.dispose();
       record.exitSubscription?.dispose();
+      record.outputWaiters.forEach(wake => wake());
       record.exitWaiters.splice(0).forEach((resolve) => resolve());
     }
     this.sessions.clear();
@@ -151,6 +178,7 @@ export class TerminalManager {
     const size = Buffer.byteLength(text);
     record.chunks.push({ seq: record.nextSeq++, text });
     record.outputBytes += size;
+    record.outputWaiters.forEach(wake => wake());
     while ((record.outputBytes > MAX_OUTPUT_BYTES || record.chunks.length > MAX_OUTPUT_CHUNKS) && record.chunks.length > 1) {
       const removed = record.chunks.shift()!;
       record.outputBytes -= Buffer.byteLength(removed.text);
@@ -218,8 +246,12 @@ export class TerminalManager {
     if (record.endedAt !== undefined) return;
     record.endedAt = Date.now();
     record.exitCode = exitCode;
+    // On a typed `exit`, node-pty 1.1 closes the ConPTY output socket but
+    // leaves the input pipe and its worker alive. A managed stop already
+    // releases both. Never try to kill a process that exited on its own.
+    if (!record.stopping) releaseConptyIO(record.pty);
     record.stopping = false;
-    this.append(record, `\n[终端会话已结束，退出码：${exitCode ?? -1}]\n`);
+    this.append(record, `\r\n[终端会话已结束，退出码：${exitCode ?? -1}]\r\n`);
     record.dataSubscription?.dispose();
     record.exitSubscription?.dispose();
     record.dataSubscription = undefined;
@@ -229,23 +261,32 @@ export class TerminalManager {
   }
 }
 
+type WindowsPty = IPty & { _agent?: {
+  _useConpty?: boolean;
+  _useConptyDll?: boolean;
+  _ptyNative?: { kill(pty: unknown, useConptyDll?: boolean): void };
+  _pty?: unknown;
+  _inSocket?: { readable?: boolean; destroy(): void };
+  _outSocket?: { readable?: boolean; destroy(): void };
+  _conoutSocketWorker?: { dispose(): void };
+} };
+
+function releaseConptyIO(pty: WindowsPty): void {
+  const agent = pty._agent;
+  if (!agent?._useConpty) return;
+  try { agent._conoutSocketWorker?.dispose(); } catch {}
+  try { agent._inSocket?.destroy(); } catch {}
+  try { agent._outSocket?.destroy(); } catch {}
+}
+
 /**
  * node-pty's public Windows kill() forks conpty_console_list_agent.js before
  * killing the pseudo-console. That extra process races shell teardown on
  * current Node/Windows builds. Use the already-created native agent and close
  * its sockets directly; this is the same native teardown without enumeration.
  */
-function killPtyWithoutConsoleEnumeration(pty: IPty): void {
-  const terminal = pty as IPty & { _agent?: {
-    _useConpty?: boolean;
-    _useConptyDll?: boolean;
-    _ptyNative?: { kill(pty: unknown, useConptyDll?: boolean): void };
-    _pty?: unknown;
-    _inSocket?: { readable?: boolean; destroy(): void };
-    _outSocket?: { readable?: boolean; destroy(): void };
-    _conoutSocketWorker?: { dispose(): void };
-  } };
-  const agent = terminal._agent;
+function killPtyWithoutConsoleEnumeration(pty: WindowsPty): void {
+  const agent = pty._agent;
   if (!agent || !agent._useConpty || !agent._ptyNative || agent._pty === undefined) {
     try { pty.kill(); } catch {}
     return;
@@ -253,9 +294,7 @@ function killPtyWithoutConsoleEnumeration(pty: IPty): void {
   try { if (agent._inSocket) agent._inSocket.readable = false; } catch {}
   try { if (agent._outSocket) agent._outSocket.readable = false; } catch {}
   try { agent._ptyNative.kill(agent._pty, agent._useConptyDll); } catch {}
-  try { agent._conoutSocketWorker?.dispose(); } catch {}
-  try { agent._inSocket?.destroy(); } catch {}
-  try { agent._outSocket?.destroy(); } catch {}
+  releaseConptyIO(pty);
 }
 
 function killWindowsTree(pid: number): Promise<void> {

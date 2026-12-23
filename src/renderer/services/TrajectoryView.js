@@ -328,9 +328,17 @@
       tab.classList.toggle('is-active', active);
       tab.setAttribute('aria-selected', active ? 'true' : 'false');
     }
-    el.view.hidden = view !== 'trajectory';
-    if (el.messages) el.messages.hidden = view === 'trajectory';
-    if (view === 'trajectory') refresh(true);
+    const trajectory = view === 'trajectory';
+    // Arm transitions after first paint. An outgoing pane can still be visible
+    // for a few frames, but must no longer accept clicks or keyboard focus.
+    el.view.parentElement.classList.add('has-switched');
+    el.view.hidden = !trajectory;
+    el.view.inert = !trajectory;
+    if (el.messages) {
+      el.messages.hidden = trajectory;
+      el.messages.inert = trajectory;
+    }
+    if (trajectory) refresh(true);
   }
 
   function messagesFromRuntime() {

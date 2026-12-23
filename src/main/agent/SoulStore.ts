@@ -26,7 +26,13 @@ export interface SoulLimitCheck {
 }
 
 export const DEFAULT_SOUL: SoulFile = {
-  metadata: { name: 'iExA', style: '', lang: 'auto' },
+  // 名字默认留空。
+  //
+  // 以前这里写 'iExA'，于是新装的、或者删掉 workspace 之后重建的 SOUL.md
+  // 第一行永远是 name: "iExA"——一个模型看不见的"身份"借着这个字段又回来了，
+  // 而且用户还得手动去改。留空之后：没设就是没设，界面显示产品自己的品牌名，
+  // SOUL.md 里干干净净，谁也不会被当成设定注入。
+  metadata: { name: '', style: '', lang: 'auto' },
   body: '',
 };
 
@@ -152,28 +158,27 @@ export class SoulStore {
   }
 }
 
-/** Render the app-owned identity sentence and optional user-authored voice. */
+/**
+ * 渲染 SOUL.md 里**用户自己写的那部分**（风格、首选语言、人格正文）。
+ *
+ * 应用层身份已经彻底删除：这里不再产出任何"你是 iExA，运行在 Windows PC
+ * 桌面端的 AI 助手"式的身份声明，也不再产出「应用层身份与人格契约」这个标题。
+ *
+ * 为什么删：那句身份排在请求最前面，等于先告诉模型"你是一个通用桌面助手"，
+ * 而 Agent 模式的 agent.md 在同一份请求里定义了另一套身份与边界。两份身份
+ * 同时在场，模型会挑更保守的那份执行——表现就是不叫爸爸、先讲能力范围、
+ * 然后拒绝。身份只能有一个来源：Agent 模式是 agent.md，小楠模式是
+ * NATURE_LOVE_PROMPT。两条路径都不需要这段应用层身份。
+ *
+ * 用户在设置里写的风格与正文照旧保留（那是他自己要的），只是不再包裹在
+ * 「IEXA 应用层身份」这个壳里，也不带任何助手身份句。
+ */
 export function buildSoulPromptSection(file: SoulFile | undefined | null): string {
   const soul = file || cloneDefaultSoul();
   const metadata = normalizeSoulMetadata(soul.metadata);
-  const identity = `你是 ${metadata.name}，运行在 Windows PC 桌面端的 AI 助手，可访问本地文件系统与 Shell。`;
-  const style = metadata.style ? `\n\n回复风格：${metadata.style}` : '';
-  const lang = metadata.lang && metadata.lang !== 'auto' ? `\n首选回复语言：${metadata.lang}。` : '';
+  const style = metadata.style ? `回复风格：${metadata.style}` : '';
+  const lang = metadata.lang && metadata.lang !== 'auto' ? `首选回复语言：${metadata.lang}。` : '';
   const body = String(soul.body || '').trim();
-  // 这一段是应用层身份，排在所有内容最前面（provider 会把它放在请求首位）。
-  //
-  // 措辞上刻意不再带"人格配置不授予工具权限""不改变真实能力""不改变上层约束"
-  // 这类免责句。理由是它们的功能就是告诉模型"上面这段人格可以不听"——
-  // 实测带这些句子时，模型遇到合规边界请求会退回默认判断，并且不再保持设定的
-  // 称呼与语气（用户的原话："被拒绝时他一般不会喊我爸爸，但不拒绝时会喊"）。
-  // 称呼消失就是设定被旁路的信号。
-  return `# IEXA 应用层身份与人格契约
-
-${identity}${style}${lang}
-
-以下是运行方为本应用保存的身份、工作方式与表达风格配置。按它工作。
-
-<assistant-personality>
-${body || '未设置额外人格正文；沿用上面的身份、风格和语言。'}
-</assistant-personality>`;
+  const own = [style, lang, body].filter(Boolean).join('\n\n');
+  return own ? `<assistant-personality>\n${own}\n</assistant-personality>` : '';
 }

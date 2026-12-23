@@ -21,18 +21,19 @@
     header.addEventListener('click', () => {
       const open = header.getAttribute('aria-expanded') !== 'true';
       header.setAttribute('aria-expanded', String(open));
-      body.style.display = open ? 'block' : 'none';
       block.classList.toggle('is-expanded', open);
       // DSH opens a settled call on its result. The command that produced it
       // is one tab away when the reader wants to check the arguments.
       if (open && window.IexaToolCard && body.querySelector('.tool-tabs')) {
         const current = block.dataset.activeToolTab;
         const pane = body.querySelector('[data-pane="output"]');
-        const hasResult = block.dataset.hasResult === '1' || Boolean(pane && pane.textContent.trim());
+        const hasResult = block.dataset.hasResult === '1' || Boolean(pane?.querySelector('.tool-result')?.textContent.trim());
         if (!current || current === 'input') {
           window.IexaToolCard.showTab(block, hasResult ? 'output' : 'input');
         }
       }
+      if (window.IexaToolCard?.toggleBody) window.IexaToolCard.toggleBody(body, open);
+      else body.style.display = open ? 'block' : 'none';
     });
     oldHeader.replaceWith(header);
     // The row already leads with its variant verb and trails its argument
@@ -166,7 +167,10 @@
     if (!block.dataset.activityBound) return;
     if (args && typeof args === 'object' && !Array.isArray(args)) block._activityArgs = { ...args };
     const input = block._activityArgs || {};
-    if (result !== undefined) block._activityHasResult = true;
+    if (result !== undefined) {
+      block._activityHasResult = true;
+      window.IexaToolCard?.renderResult?.(block, result);
+    }
     prepareDetail(block, name, input);
     const header = block.querySelector('.tool-header');
     if (Object.hasOwn(agentOperations, name)) {
@@ -196,7 +200,7 @@
       header.title = `${title.textContent} ${normalized} · ${IexaI18n.t('activity.openDetail')}`;
       block.dataset.fileType = normalized.split('.').at(-1).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
     } else {
-      const preview = name === 'shell_execute' ? input.command : name === 'browser_fetch' ? input.url : input.tool_title;
+      const preview = name === 'shell_execute' ? input.command : name === 'browser_fetch' ? input.url : '';
       if (typeof preview === 'string' && preview.trim()) meta.textContent = preview.trim().replace(/\s+/g, ' ');
       header.title = [title.textContent, meta.textContent].filter(Boolean).join(' ');
       if (agentOperations[name]) {
@@ -204,7 +208,8 @@
         header.title = `${IexaI18n.t(agentOperations[name])} ${meta.textContent}`;
       }
       if (name === 'shell_execute' || name.startsWith('terminal_')) {
-        const statusText = result?.success === true ? IexaI18n.t('activity.shell.ran') : IexaI18n.t('activity.shell.running');
+        const statusText = result?.success === true ? IexaI18n.t('activity.shell.ran')
+          : result ? IexaI18n.t('activity.op.shell_execute') : IexaI18n.t('activity.shell.running');
         header.title = `${statusText} ${meta.textContent}`.trim();
       }
     }
@@ -242,6 +247,11 @@
     if (!block || block.dataset.activityBound) return;
     const summary = block.querySelector('summary');
     if (!summary) return;
+    const title = summary.querySelector('.thinking-title');
+    if (title && summary.querySelector('.thinking-spinner') && !block.classList.contains('is-complete')) {
+      title.textContent = IexaI18n.t('activity.thinking');
+      window.IexaLabelGlow?.attach(title);
+    }
     const metadata = make('div', 'thinking-details-meta');
     for (const selector of ['.thinking-effort', '.thinking-token-count']) {
       const el = summary.querySelector(selector); if (el) metadata.appendChild(el);
@@ -262,58 +272,17 @@
     const label = block.querySelector('.thinking-elapsed');
     label.textContent = duration < 1000 ? IexaI18n.t('activity.elapsed.subSecond') : IexaI18n.t('activity.elapsed.seconds', { seconds: Math.round(duration / 1000) });
   }
-  // Idle lines shown while a turn is running but has nothing new to report.
-  // One is picked at random every three seconds so the surface keeps breathing
-  // instead of freezing on a single label for a long tool run.
-  const WAITING_PHRASES = [
-    '她数天花板，忽然愣神...',
-    '她的思绪绕着晚风转...',
-    '她把星子一颗颗归位...',
-    '她捧着杯子，忘了要喝水..',
-    '她的思绪，飘出了窗外...',
-    '她刷着屏，视线定住...',
-    '她盯着云，想了很久...',
-    '她在捡散落的小念头...',
-    '她眼神虚了几秒，在想事...',
-  ];
-  const WAITING_ROTATE_MS = 3000;
-
-  function nextWaitingPhrase(previous) {
-    if (WAITING_PHRASES.length < 2) return WAITING_PHRASES[0] || '';
-    let phrase = previous;
-    // Never repeat the line that is already on screen; a couple of redraws is
-    // enough because the list is short.
-    for (let attempt = 0; attempt < 8 && phrase === previous; attempt += 1) {
-      phrase = WAITING_PHRASES[Math.floor(Math.random() * WAITING_PHRASES.length)];
-    }
-    return phrase;
-  }
-
-  function rotateWaitingLabel(indicator, label) {
-    const timer = window.setInterval(() => {
-      // The turn ended and the indicator was taken out of the transcript.
-      if (!indicator.isConnected) { window.clearInterval(timer); return; }
-      const first = label.firstChild;
-      const current = first && first.nodeType === 3 ? first.nodeValue : label.textContent || '';
-      const phrase = nextWaitingPhrase(current);
-      // Write into the label's own text node: LabelGlow keeps its animated copy
-      // as a later child and re-syncs from that node.
-      if (first && first.nodeType === 3) first.nodeValue = phrase;
-      else label.textContent = phrase;
-      window.IexaLabelGlow?.attach(label);
-    }, WAITING_ROTATE_MS);
-    indicator.dataset.rotateTimer = String(timer);
-  }
-
-  function createWaiting() {
+  // Only a returned tool result advances this phase. Long waits keep the
+  // same accessible label, with the existing shimmer carrying the motion.
+  function createWaiting(phase) {
     const indicator = make('div', 'waiting-indicator');
-    indicator.setAttribute('role', 'status'); indicator.setAttribute('aria-live', 'polite');
-    const label = make('span', 'waiting-indicator__label', WAITING_PHRASES[0]);
+    indicator.setAttribute('role', 'status');
+    indicator.setAttribute('aria-live', 'polite');
+    indicator.dataset.phase = phase === 'analyzing' ? 'analyzing' : 'waiting';
+    const key = phase === 'analyzing' ? 'activity.analyzing' : phase === 'waiting' ? 'activity.waitingResponse' : 'activity.waitingLabel';
+    const label = make('span', 'waiting-indicator__label', IexaI18n.t(key));
     indicator.appendChild(label);
-    // Decoration must never cost the indicator itself: if the glow or the
-    // rotation throws, the reader would get no progress feedback at all.
-    try { window.IexaLabelGlow?.attach(label); } catch { /* plain label is fine */ }
-    try { rotateWaitingLabel(indicator, label); } catch { /* static label is fine */ }
+    window.IexaLabelGlow?.attach(label);
     return indicator;
   }
   window.IexaChatActivity = Object.freeze({ updateTool, prepareThinking, finishThinking, createWaiting, refreshDetail });

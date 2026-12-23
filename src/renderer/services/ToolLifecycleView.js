@@ -2,10 +2,11 @@
 (() => {
   'use strict';
   const states = Object.freeze({
-    queued: ['queued','排队中'], awaiting_approval: ['awaiting-approval','等待批准'],
-    running: ['running','执行中'], cancelling: ['cancelling','正在停止'],
-    completed: ['done',undefined], failed: ['error',undefined], denied: ['denied','已拒绝'],
-    cancelled: ['cancelled','已取消'], timed_out: ['timed-out','超时'], unknown: ['unknown','未记录结果'],
+    queued: ['queued','排队中','tool.status.queued'], awaiting_approval: ['awaiting-approval','等待批准','sub.status.awaiting'],
+    running: ['running','执行中','tool.status.executing'], cancelling: ['cancelling','正在停止','sub.status.stopping'],
+    completed: ['done'], failed: ['error'], denied: ['denied','已拒绝','sub.status.denied'],
+    cancelled: ['cancelled','已取消','tool.status.cancelled'], timed_out: ['timed-out','超时','sub.status.timeout'],
+    unknown: ['unknown','未记录结果','tool.status.unknown'],
   });
   const terminal = new Set(['completed','failed','denied','cancelled','timed_out']);
   const desktopLabels = Object.freeze({ queued: '等待桌面控制权', observe: '观察窗口', resolve: '定位目标', action_start: '执行操作', action_end: '操作已返回', verify: '核对界面', completed: '本次操作结束', failed: '操作失败', takeover: '用户已接管 · 已停止输入', cancelled: '操作已取消' });
@@ -73,7 +74,12 @@
   function present(block, status, render) {
     const state = Object.hasOwn(states, status) ? status : 'unknown';
     block.dataset.executionStatus = state;
-    render(block, ...states[state]);
+    const [badge, fallback, key] = states[state];
+    // The command line already leads with “Running …”. The trailing status
+    // indicates what the client is waiting on, until the server responds.
+    const label = state === 'running' && block.dataset.kind === 'terminal'
+      ? 'tool.status.waitingResult' : key;
+    render(block, badge, label && window.IexaI18n ? IexaI18n.t(label) : fallback);
     window.IexaLabelGlow?.syncRow(block);
   }
   function apply(block, event, render) {

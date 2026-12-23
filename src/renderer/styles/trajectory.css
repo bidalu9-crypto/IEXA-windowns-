@@ -6,11 +6,65 @@
 .chat-view-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 12px;
   padding: 0 24px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-secondary);
   flex: none;
+}
+
+.chat-view-identity {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-view-title,
+.chat-view-typing {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-view-title {
+  color: var(--text-primary);
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  font-weight: 560;
+}
+
+.chat-view-typing {
+  color: var(--text-muted);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+}
+
+body[data-chat-mode="natural"] .chat-view-title { flex-shrink: 0; }
+.chat-view-switch {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  --tab-gap: 4px;
+  gap: var(--tab-gap);
+  flex: none;
+  margin-inline-start: auto;
+}
+
+/* Keep one underline so a second click reverses its current movement. */
+.chat-view-switch::after {
+  content: '';
+  position: absolute;
+  grid-column: 1 / 2;
+  inset: auto 8px -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+  pointer-events: none;
+  transition: transform 280ms var(--motion-ease);
+}
+.chat-view-switch:has([data-chat-view="trajectory"].is-active)::after {
+  transform: translateX(calc(100% + 16px + var(--tab-gap)));
 }
 
 .chat-view-tab {
@@ -22,19 +76,46 @@
   font-size: calc(13px * var(--ui-font-scale, 1));
   font-weight: 560;
   cursor: pointer;
+  transition: color 160ms ease, scale 180ms var(--motion-ease);
 }
 
-.chat-view-tab:hover { color: var(--text-primary); }
-.chat-view-tab.is-active { color: var(--text-primary); }
-.chat-view-tab.is-active::after {
-  content: '';
+.chat-view-tab:hover, .chat-view-tab.is-active { color: var(--text-primary); }
+.chat-view-tab.is-active { scale: 1.04; }
+.chat-view-tab:active { scale: .94; transition-duration: 90ms; }
+
+/* The two panes share one clipped space. Neither takes space from the other
+   while display transitions, and the composer stays outside the animation. */
+.chat-view-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: clip;
+}
+.chat-view-stage > :is(.trajectory-view, .chat-messages-area) {
   position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: -1px;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--accent);
+  inset: 0;
+}
+.chat-view-stage > .trajectory-view { --slide-from: 100%; }
+.chat-view-stage > .chat-messages-area { --slide-from: -100%; }
+.chat-view-stage.has-switched > :is(.trajectory-view, .chat-messages-area) {
+  transition: translate 280ms var(--motion-ease), opacity 280ms var(--motion-ease),
+              display 280ms allow-discrete;
+  &[hidden] {
+    translate: var(--slide-from) 0;
+    opacity: .45;
+    pointer-events: none;
+  }
+  @starting-style {
+    translate: var(--slide-from) 0;
+    opacity: .45;
+  }
+}
+
+html[data-motion="reduced"] .chat-view-tab { scale: none; }
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .chat-view-stage.has-switched > *,
+  html:not([data-motion="full"]) .chat-view-switch::after { transition: none; }
+  html:not([data-motion="full"]) .chat-view-tab { transition: none; scale: none; }
 }
 
 .trajectory-view {

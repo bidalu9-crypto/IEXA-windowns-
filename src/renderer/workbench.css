@@ -5,6 +5,8 @@
   --bg-secondary: #f7f7f8;
   --bg-tertiary: #ededee;
   --bg-input: #fff;
+  --composer-surface: #f5f5f7;
+  --composer-edge: var(--border);
   --text-primary: #242426;
   --text-secondary: #5e5e64;
   --text-muted: #77777f;
@@ -32,6 +34,8 @@
 }
 [data-theme="dark"] .workbench-shell {
   --bg-primary: #1c1c1f; --bg-secondary: #18181b; --bg-tertiary: #29292d; --bg-input: #232326;
+  --composer-surface: #151518;
+  --composer-edge: transparent;
   --text-primary: #ececee; --text-secondary: #b4b4bc; --text-muted: #919199;
   --border: #303034; --border-strong: #4a4a52; --code-bg: #202023;
   --bubble-user-bg: #2b2b30; --bubble-user-fg: #ececee;
@@ -41,6 +45,22 @@
   --popover-shadow: 0 18px 44px #00000073, 0 3px 10px #00000059;
 }
 .workbench-shell .app { background: var(--bg-primary); }
+/* The desktop shell grows with the text. Leave the viewport itself and its
+   overlay portals alone. Subtract the zoom already supplied by the shell
+   so a 125% preference still renders 125% text, not 150%. */
+@media (min-width: 1100px) and (min-height: 640px) {
+  /* Keep this viewport constraint stronger than the glass layer's relative positioning. */
+  .workbench-shell > .app,
+  html[data-glass="on"] .workbench-shell > .app {
+    position: absolute;
+    inset: 0;
+    height: auto;
+    zoom: var(--workbench-scale, 1);
+    --ui-font-scale: calc(var(--requested-font-scale, 1) / var(--workbench-scale, 1));
+    font-size: calc(13px * var(--ui-font-scale));
+  }
+  .workbench-shell .welcome h2 { font-size: clamp(22px, calc(2.1vw / var(--workbench-scale, 1)), 26px); }
+}
 .workbench-shell .sidebar { padding: 18px 12px 12px; background: var(--bg-secondary); box-shadow: none; backdrop-filter: none; gap: 0; }
 .workbench-shell .brand-row { padding: 0 2px; gap: 6px; align-items: flex-start; }
 .workbench-shell .brand-copy { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
@@ -158,52 +178,75 @@
 .workbench-shell .sidebar-footer { font-size: calc(11px * var(--ui-font-scale, 1)); border-top: 1px solid var(--border); padding: 12px 9px 0; margin-top: 12px; }
 .workbench-shell .main { display: flex; flex-direction: column; min-width: 0; background: var(--bg-primary); }
 .workbench-header { height: 54px; flex: 0 0 54px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 22px; border-bottom: 1px solid var(--border); background: var(--bg-primary); }
-.workbench-breadcrumb { min-width: 0; display: flex; align-items: center; gap: 10px; color: var(--text-muted); font-size: calc(12px * var(--ui-font-scale, 1)); }
-#shellProjectCrumb { max-width: 240px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-/* 小楠模式：这里显示的是她的名字，不是一段路径。加粗、提亮，跟「工作区 / 视图」
-   那种淡灰的定位文字区分开。 */
-#shellProjectCrumb.is-natural { color: var(--text-primary); font-weight: 700; }
-/* 名字后面挂的「对方正在输入」比名字淡一档，不抢主语。 */
-#shellProjectCrumb .breadcrumb-typing { color: var(--text-muted); font-weight: 400; }
-.workbench-breadcrumb strong { color: var(--text-primary); font-weight: 550; white-space: nowrap; }
-.breadcrumb-divider { color: var(--border-strong); }
-.workbench-header-actions { display: flex; gap: 6px; flex-shrink: 0; }
-.shell-toolbar-button { border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--text-secondary); height: 29px; padding: 0 9px; display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: calc(11px * var(--ui-font-scale, 1)); cursor: pointer; }
+[data-theme="dark"] .workbench-header { background-color: var(--bg-secondary); }
+.workbench-header-actions {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  container: header-tools / inline-size;
+}
+.shell-toolbar-button { border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--text-secondary); height: 29px; padding: 0 9px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; font: inherit; font-size: calc(11px * var(--ui-font-scale, 1)); cursor: pointer; }
 .shell-toolbar-button:hover { background: var(--shell-hover); color: var(--text-primary); }
 .workbench-shell .main > .view { flex: 1; min-height: 0; height: auto; }
 .workbench-shell .chat-layout { height: 100%; min-height: 0; }
 .workbench-shell .chat-container { border: 0; }
-.workbench-shell .chat-focus-reveal { display: none; }
+[data-theme="dark"] .workbench-shell .chat-container { background-color: #1c1c1f; }
+/* Keep the transcript thumb inside the window's resize hit target. The
+   right-edge resize handle is 5px wide; inset the chat scroller by 12px and
+   make its native scrollbar wide enough to grab comfortably. */
+[data-window-chrome="custom"] .workbench-shell .chat-messages {
+  width: calc(100% - 12px);
+  margin-right: 12px;
+  scrollbar-width: auto;
+  scrollbar-color: color-mix(in srgb, var(--text-muted) 68%, transparent) transparent;
+}
+[data-window-chrome="custom"] .workbench-shell .chat-messages::-webkit-scrollbar { width: 14px; }
+[data-window-chrome="custom"] .workbench-shell .chat-messages::-webkit-scrollbar-track { background: transparent; }
+[data-window-chrome="custom"] .workbench-shell .chat-messages::-webkit-scrollbar-thumb {
+  min-height: 36px;
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-muted) 68%, transparent);
+  background-clip: padding-box;
+}
+[data-window-chrome="custom"] .workbench-shell .chat-messages::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--accent) 70%, var(--text-muted));
+  background-clip: padding-box;
+}
 .workbench-shell .chat-messages { padding: 28px clamp(20px, 4vw, 72px) 24px; }
 .workbench-shell .welcome { max-width: 640px; margin: auto; padding: 60px 8px 36px; }
 .workbench-shell .welcome-icon { margin-bottom: 22px; color: var(--text-primary); }
 @media (min-width: 761px) and (min-height: 620px) {
-  /* Landing: the hero and the composer travel together in the page centre. The
-     class is set by syncWelcomeLayout() and removed the moment a message lands.
-     Centring the whole column also dragged the conversation/trajectory tabs
-     into the middle of an empty page, so the free space is claimed by auto
-     margins around the hero + composer only; the tab strip stays pinned. */
-  #view-chat.is-welcome .chat-container { justify-content: flex-start; }
-  #view-chat.is-welcome .chat-messages-area { flex: 0 1 auto; margin-top: auto; }
-  #view-chat.is-welcome .chat-messages { overflow: visible; padding-bottom: 0; }
+  /* Centre the welcome content in the scrollable space above the composer. */
   #view-chat.is-welcome .welcome { padding: 0 8px; }
-  /* Landing width: the composer is capped while the hero is centred, and the
-   task strip above it has to use the same measure or it hangs past the input
-   on both sides. One variable feeds both. */
-#view-chat.is-welcome .chat-input-area { max-width: var(--composer-max, 780px); margin: 0 auto auto; }
-#view-chat.is-welcome .composer-dock { max-width: var(--composer-max, 780px); }
 }
 
 .workbench-shell .welcome-icon .ui-icon { width: 38px; height: 38px; flex-basis: 38px; stroke-width: 1.35; filter: none; }
 .workbench-shell .welcome-logo { display: block; width: 34px; height: 34px; flex: 0 0 34px; filter: none; }
-.workbench-shell .welcome h2 { font-size: clamp(22px, 2.1vw, 26px); letter-spacing: -.6px; font-weight: 550; margin-bottom: 12px; }
+.workbench-shell .welcome-head { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.workbench-shell .welcome.is-natural .welcome-head { margin-bottom: 12px; }
+.workbench-shell .welcome h2 { font-size: clamp(22px, 2.1vw, 26px); letter-spacing: -.6px; font-weight: 550; margin: 0; }
 .workbench-shell .welcome p { font-size: calc(13px * var(--ui-font-scale, 1)); line-height: 1.7; color: var(--text-muted); }
 .workbench-shell .quick-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin-top: 22px; }
 .workbench-shell .quick-btn { border: 1px solid var(--border); border-radius: 9px; background: transparent; box-shadow: none; padding: 8px 11px; font-size: calc(11.5px * var(--ui-font-scale, 1)); color: var(--text-secondary); }
 .workbench-shell .quick-btn:hover { background: var(--bg-secondary); border-color: var(--border-strong); transform: none; }
 .workbench-shell { --composer-inset: 48px; --composer-max: 780px; }
-.workbench-shell .chat-input-area { max-width: none; width: calc(100% - var(--composer-inset, 48px)); margin: 0 auto 14px; padding: 12px 14px 7px; border: 1px solid var(--border-strong); border-radius: 16px; background: var(--bg-input); box-shadow: 0 3px 12px #00000005; display: flex; flex-direction: column; position: relative; }
-.workbench-shell .chat-input-area:focus-within { border-color: var(--text-muted); }
+.workbench-shell .chat-input-area {
+  max-width: var(--composer-max, 780px);
+  width: calc(100% - var(--composer-inset, 48px));
+  margin: 0 auto 14px;
+  padding: 8px 14px 11px;
+  border: 1px solid var(--composer-edge, transparent);
+  border-radius: 20px;
+  background: var(--composer-surface);
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
 .workbench-shell .chat-input-wrapper { order: 0; border: 0; border-radius: 0; padding: 0; min-height: 58px; box-shadow: none; background: transparent; overflow: visible; }
 .workbench-shell .chat-input-wrapper:focus-within { box-shadow: none; border: 0; }
 .workbench-shell #chatInput { min-width: 0; font-size: calc(14px * var(--ui-font-scale, 1)); padding: 9px 4px; }
@@ -214,19 +257,6 @@
 .workbench-shell .model-selector:hover, .workbench-shell .thinking-level-btn:hover, .workbench-shell .context-compaction-btn:hover, .workbench-shell .permission-mode-btn:hover, .workbench-shell .checkpoint-btn:hover { background: var(--shell-hover); box-shadow: none; transform: none; }
 /* The open state is the only tinted variant, matching the other pills. */
 .workbench-shell .checkpoint-btn[aria-expanded="true"] { color: var(--accent); background: var(--accent-light); box-shadow: none; }
-/* Every glyph in the model bar lifts a little under the pointer. Transform only,
-   so the lift never triggers layout, and the reduced-motion switch silences it. */
-.workbench-shell .model-bar :is(.thinking-level-btn, .context-compaction-btn, .permission-mode-btn, .checkpoint-btn, .context-progress, .balance-chip) :is(.thinking-level-icon, .context-compaction-icon, .permission-mode-btn-icon, .ui-icon, .context-progress-ring) {
-  transform-origin: center;
-  transition: transform .18s cubic-bezier(.34, 1.56, .64, 1);
-}
-.workbench-shell .model-bar :is(.thinking-level-btn, .context-compaction-btn, .permission-mode-btn, .checkpoint-btn, .context-progress, .balance-chip):is(:hover, :focus-visible) :is(.thinking-level-icon, .context-compaction-icon, .permission-mode-btn-icon, .ui-icon, .context-progress-ring) {
-  transform: scale(1.16);
-}
-html[data-motion="reduced"] .workbench-shell .model-bar :is(.thinking-level-btn, .context-compaction-btn, .permission-mode-btn, .checkpoint-btn, .context-progress, .balance-chip) :is(.thinking-level-icon, .context-compaction-icon, .permission-mode-btn-icon, .ui-icon, .context-progress-ring) {
-  transform: none;
-  transition: none;
-}
 .workbench-shell .model-selector-label { max-width: 180px; }
 .workbench-shell .input-actions { display:flex; align-items:center; gap:8px; flex:0 0 auto; position:relative; }
 .workbench-shell #voiceBtn { position:relative; width:32px; height:32px; display:flex; align-items:center; justify-content:center; padding:0; border:0; border-radius:9px; background:transparent; color:var(--text-secondary); transition:color 140ms ease, background 140ms ease; }
@@ -255,18 +285,27 @@ html[data-motion="reduced"] .workbench-shell .model-bar :is(.thinking-level-btn,
 .workbench-shell #sendBtn:disabled { background: var(--border-strong); color: var(--bg-input); }
 /* Absolute centering must survive every hover/pressed state. */
 .workbench-shell #sendBtn .send-icon, .workbench-shell #sendBtn:hover .send-icon, .workbench-shell #sendBtn:active .send-icon { width: 18px; height: 18px; transform: translate(-58%, -50%); filter: none; animation: none; transition: none; }
-.workbench-shell .files-panel { background: var(--bg-primary); box-shadow: none; backdrop-filter: none; }
-.workbench-shell .files-panel-header { background: var(--bg-primary); box-shadow: none; padding: 16px 14px 0; }
 .workbench-shell .files-panel-title { font-size: calc(12px * var(--ui-font-scale, 1)); font-weight: 550; margin-bottom: 14px; }
 .workbench-shell .files-icon-btn { border-color: transparent; box-shadow: none; background: transparent; }
-.workbench-shell .workbench-tabs { border: 0; border-radius: 0; padding: 0; gap: 12px; background: transparent; box-shadow: none; }
-.workbench-shell .workbench-tab { border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 2px 10px; background: transparent; font-size: calc(11px * var(--ui-font-scale, 1)); color: var(--text-muted); box-shadow: none; }
-.workbench-shell .workbench-tab.active { border-bottom-color: var(--text-primary); background: transparent; color: var(--text-primary); box-shadow: none; }
 .workbench-shell .files-empty-icon .ui-icon { filter: none; color: var(--text-muted); }
 .workbench-shell .files-empty-state { padding: 48px 18px; font-size: calc(12px * var(--ui-font-scale, 1)); }
 .workbench-shell .files-empty-hint { line-height: 1.7; }
-.workbench-shell .btn-primary { background: var(--text-primary); color: var(--bg-primary); box-shadow: none; border-color: transparent; }
-.workbench-shell .btn-primary:hover { background: var(--text-secondary); }
+.workbench-shell .btn-primary { box-shadow: none; border-color: transparent; }
+:where([data-theme="dark"]) .workbench-shell .btn-primary { background: var(--text-primary); color: var(--bg-primary); }
+:where([data-theme="dark"]) .workbench-shell .btn-primary:hover { background: var(--text-secondary); }
+:where([data-theme="light"]) .workbench-shell .btn-primary {
+  --primary-fill: var(--action-bg);
+  background: var(--primary-fill);
+  color: var(--on-accent);
+}
+:where([data-theme="light"]) .workbench-shell .btn-primary:enabled:hover {
+  --primary-fill: var(--action-bg-hover);
+}
+@supports (color: contrast-color(white)) {
+  :where([data-theme="light"][data-accent="custom"]) .workbench-shell .btn-primary {
+    --on-accent: contrast-color(var(--primary-fill));
+  }
+}
 .workbench-shell .tool-block, .workbench-shell .thinking-block { box-shadow: none; border-color: var(--border); background: var(--bg-secondary); border-radius: 9px; }
 .workbench-shell .tool-block.error { border-color: color-mix(in srgb, var(--error) 45%, var(--border)); }
 .workbench-shell .ui-icon { transition: color 140ms ease, transform 200ms var(--icon-ease), opacity 180ms ease; }
@@ -284,7 +323,6 @@ html[data-motion="reduced"] .workbench-shell .model-bar :is(.thinking-level-btn,
 }
 @media (max-width: 1050px) and (min-width: 761px) {
   .workbench-shell { --composer-inset: 28px; }
-  .workbench-shell .files-panel { width: 240px; }
   .workbench-shell .chat-input-area { width: calc(100% - var(--composer-inset, 28px)); }
   .workbench-shell .chat-messages { padding-left: 20px; padding-right: 20px; }
 }
@@ -293,10 +331,7 @@ html[data-motion="reduced"] .workbench-shell .model-bar :is(.thinking-level-btn,
      the later `--composer-inset: 48px` wins on source order and the narrow
      breakpoint never takes effect. */
   .workbench-shell { --composer-inset: 20px; }
-  .workbench-header { padding: 0 50px; height: 52px; flex-basis: 52px; }
-  .workbench-header-actions { display: none; }
-  .workbench-breadcrumb { gap: 7px; font-size: calc(11px * var(--ui-font-scale, 1)); }
-  #shellProjectCrumb { max-width: 140px; }
+  .workbench-header { padding: 0 10px 0 54px; height: 52px; flex-basis: 52px; }
   .workbench-shell .sidebar { padding-top: calc(18px + env(safe-area-inset-top)); }
   .workbench-shell .chat-input-area { width: calc(100% - var(--composer-inset, 20px)); margin-bottom: max(10px, env(safe-area-inset-bottom)); padding: 10px; border-radius: 14px; }
   .workbench-shell .chat-messages { padding: 20px 16px; }
@@ -312,10 +347,6 @@ html[data-motion="reduced"] .workbench-shell .model-bar :is(.thinking-level-btn,
 .workbench-shell .session-item-time { font-size: calc(10px * var(--ui-font-scale, 1)); margin-top: 2px; }
 /* Popovers open above the composer, including on the mobile layout. */
 .workbench-shell .model-bar { overflow: visible; }
-@media (max-width: 760px) {
-  .workbench-shell.chat-focus-mode .workbench-header-actions { display: flex; }
-  .workbench-shell.chat-focus-mode #shellOpenProject { display: none; }
-}
 /* Execution states come from runtime events, not the animation finishing. */
 .workbench-shell .tool-status.queued, .workbench-shell .tool-status.cancelled,
 .workbench-shell .tool-status.unknown { color: var(--text-muted); }
@@ -548,51 +579,305 @@ html[data-motion="reduced"] .label-glow { display: none; }
   .workbench-shell .message.user:not(.is-queued) { max-width: 90%; }
   .workbench-shell .message.user:not(.is-queued) .message-content { padding: 10px 13px; }
 }
-/* Discrete reasoning slider, matching the supplied compact control reference. */
-.workbench-shell .thinking-level-menu { width: min(252px, calc(100vw - 24px)); min-width: 0; padding: 10px 13px 13px; gap: 12px; border: 1px solid var(--popover-border); border-radius: 16px; background: var(--popover-bg); box-shadow: var(--popover-shadow); }
-[data-theme="dark"] .workbench-shell .thinking-level-menu { background: var(--popover-bg); border-color: var(--popover-border); box-shadow: var(--popover-shadow); }
-.workbench-shell .thinking-slider-header { position: relative; display: flex; align-items: center; justify-content: center; min-height: 24px; }
-.workbench-shell .thinking-slider-value { color: color-mix(in srgb, var(--accent) 64%, var(--text-primary)); font-size: calc(14px * var(--ui-font-scale, 1)); font-weight: 550; line-height: 22px; transition: color .24s ease; }
-.workbench-shell .thinking-level-menu[data-at-max="true"] .thinking-slider-value { color: color-mix(in srgb, var(--thinking-max-ink) 84%, var(--text-primary)); }
-.workbench-shell .thinking-slider-value > span { color: var(--text-muted); font-weight: 400; }
-.workbench-shell .thinking-slider-reset { position: absolute; right: -2px; top: 0; display: inline-flex; align-items: center; justify-content: center; width: 25px; height: 25px; padding: 4px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer; }
-.workbench-shell .thinking-slider-reset:hover { background: var(--shell-hover); color: var(--text-primary); }
-.workbench-shell .thinking-slider-reset .ui-icon { width: 15px; height: 15px; flex-basis: 15px; }
-.workbench-shell .thinking-slider-track { position: relative; height: 32px; --thinking-fill: 50%; }
-.workbench-shell .thinking-slider-rail { position: absolute; z-index: 1; top: 4px; left: 0; right: 0; height: 24px; overflow: hidden; border-radius: 14px; background: var(--thinking-track); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 5%, transparent); }
-.workbench-shell .thinking-slider-fill { position: absolute; top: 0; bottom: 0; left: 0; width: var(--thinking-fill, 50%); border-radius: 14px; background: var(--action-bg); transition: width .22s cubic-bezier(.22,.61,.36,1), background-color .2s ease, box-shadow .25s ease; }
-.workbench-shell .thinking-slider-flow { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; opacity: 0; transition: opacity .3s ease; }
-.workbench-shell .thinking-slider-flow::before { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 200%; background-image: radial-gradient(circle at 6px 50%, #fff 1.05px, transparent 1.85px), radial-gradient(circle at 6px 50%, color-mix(in srgb, var(--thinking-max-a) 26%, transparent) 2.1px, transparent 2.8px); background-repeat: repeat-x, repeat-x; background-size: 24px 100%, 24px 100%; }
-.workbench-shell .thinking-slider-sheen { position: absolute; z-index: 3; top: 0; bottom: 0; left: 0; width: 44%; opacity: 0; pointer-events: none; background: rgb(255 255 255 / 62%); -webkit-mask-image: linear-gradient(90deg, transparent, #000 50%, transparent); mask-image: linear-gradient(90deg, transparent, #000 50%, transparent); transform: translateX(-130%); }
-/* Top step: violet base, a white band sweeping across it and sparks running left. */
-.workbench-shell .thinking-slider-track[data-at-max="true"] .thinking-slider-fill { background-image: linear-gradient(90deg, var(--thinking-max-a) 0%, #a97bff 38%, var(--thinking-max-b) 74%, #f2ebff 100%); box-shadow: 0 0 12px color-mix(in srgb, var(--thinking-max-a) 45%, transparent); }
-.workbench-shell .thinking-slider-track[data-at-max="true"] .thinking-slider-sheen { opacity: 1; animation: thinking-max-sheen 3.8s cubic-bezier(.45, 0, .55, 1) infinite; }
-.workbench-shell .thinking-slider-track[data-at-max="true"] .thinking-slider-flow { opacity: .9; }
-.workbench-shell .thinking-slider-track[data-at-max="true"] .thinking-slider-flow::before { animation: thinking-max-flow 1.6s linear infinite; }
-@keyframes thinking-max-sheen { 0% { transform: translateX(-130%); } 62%, 100% { transform: translateX(330%); } }
-@keyframes thinking-max-flow { from { transform: translateX(0); } to { transform: translateX(-24px); } }
-.workbench-shell #thinkingLevelSlider { -webkit-appearance: none; appearance: none; display: block; position: relative; z-index: 3; width: 100%; height: 32px; margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer; }
-.workbench-shell #thinkingLevelSlider::-webkit-slider-runnable-track { height: 24px; border: 0; border-radius: 14px; background: transparent; }
-.workbench-shell #thinkingLevelSlider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; position: relative; z-index: 4; width: 28px; height: 28px; margin-top: -3px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px #00000022; transition: box-shadow .25s ease; }
-.workbench-shell #thinkingLevelSlider::-moz-range-track { height: 24px; border-radius: 14px; background: transparent; }
-.workbench-shell #thinkingLevelSlider::-moz-range-progress { height: 24px; border-radius: 14px; background: transparent; }
-.workbench-shell #thinkingLevelSlider::-moz-range-thumb { width: 28px; height: 28px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px #00000022; }
-.workbench-shell .thinking-slider-track[data-at-max="true"] #thinkingLevelSlider::-webkit-slider-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--thinking-max-a) 32%, transparent), 0 2px 10px color-mix(in srgb, var(--thinking-max-a) 50%, transparent); }
-.workbench-shell .thinking-slider-track[data-at-max="true"] #thinkingLevelSlider::-moz-range-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--thinking-max-a) 32%, transparent), 0 2px 10px color-mix(in srgb, var(--thinking-max-a) 50%, transparent); }
-.workbench-shell .thinking-slider-ticks { position: absolute; z-index: 2; inset: 0 14px; display: flex; align-items: center; justify-content: space-between; pointer-events: none; transition: opacity .24s ease; }
-.workbench-shell .thinking-slider-ticks > span { width: 4px; height: 4px; border-radius: 50%; background: var(--text-muted); opacity: .5; }
+/* Model and reasoning share one pill while remaining separate tab stops. */
+.workbench-shell .model-reasoning {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 9999px;
+  transition: background-color .16s ease;
+}
+.workbench-shell .model-selector-wrap { min-width: 0; }
+.workbench-shell .model-reasoning:has(.is-open) { z-index: 75; }
+.workbench-shell #modelSelector { max-width: 100%; }
+.workbench-shell .model-reasoning:not([data-bound="true"]) { gap: 5px; }
+/* Keep the picker beside the usage ring before and after model selection.
+   On phones the toolbar wraps in source order. */
+@media (min-width: 761px) {
+  body[data-chat-mode="standard"] .model-bar { reading-flow: flex-visual; }
+  body[data-chat-mode="standard"] .model-reasoning { order: 1; margin-left: auto; }
+  body[data-chat-mode="standard"] .model-reasoning ~ :is(.context-progress, .balance-wrap) { order: 2; margin-left: 0; }
+}
+.workbench-shell .model-reasoning[data-bound="true"]:is(:hover, :focus-within, :has(.is-open)) { background: var(--shell-hover); }
+[data-theme="dark"] .workbench-shell .model-reasoning[data-bound="true"]:is(:hover, :focus-within, :has(.is-open)) { background: #444; }
+.workbench-shell .model-reasoning[data-bound="true"] :is(#modelSelector, #thinkingLevelBtn) {
+  background: transparent;
+  color: var(--text-primary);
+  box-shadow: none;
+  font-family: inherit;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  border: none;
+  padding: 0 9px;
+}
+.workbench-shell .model-reasoning[data-bound="true"] :is(#modelSelector, #thinkingLevelBtn):enabled:hover { background: rgb(128 128 128 / 12%); }
+.workbench-shell .model-reasoning :is(button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+body:not([data-chat-mode="natural"]) .model-reasoning[data-bound="true"] #modelSelector { padding-right: 2px; }
+body:not([data-chat-mode="natural"]) .model-reasoning[data-bound="true"] #thinkingLevelBtn { padding-left: 2px; }
+body:not([data-chat-mode="natural"]) .model-reasoning[data-bound="true"] :is(.model-selector-chevron, .thinking-level-chevron, .thinking-level-icon) { display: none; }
+.workbench-shell .model-reasoning #thinkingLevelBtn:disabled { color: var(--text-muted); cursor: default; background: transparent; border-color: transparent; box-shadow: none; opacity: .68; }
+.workbench-shell .thinking-level-wrap[hidden] { display: none; }
+
+/* The picker and its trigger use the same ink in both top-step states. */
+.workbench-shell .thinking-level-wrap { --ultra-ink: var(--thinking-max-ink); --continuous-ink: #673bb6; }
+[data-theme="dark"] .workbench-shell .thinking-level-wrap { --ultra-ink: #a15aff; --continuous-ink: #bd96f5; }
+.workbench-shell .thinking-level-btn[data-at-max="true"] .thinking-level-label,
+.workbench-shell .thinking-level-menu[data-at-max="true"] .thinking-slider-value { color: var(--ultra-ink); }
+.workbench-shell .thinking-level-btn[data-continuous="true"] .thinking-level-label,
+.workbench-shell .thinking-level-menu[data-continuous="true"] .thinking-slider-value { color: var(--continuous-ink); }
+.workbench-shell .thinking-level-menu {
+  --slider-ease: cubic-bezier(.2,.75,.2,1);
+  --slider-knob: 32px;
+  --slider-gap: 5px;
+  --slider-infinity: 28px;
+  --slider-muted: var(--text-secondary);
+  width: 256px;
+  min-width: 0;
+  max-width: calc(100vw - 24px);
+  padding: 9px 12px 8px;
+  gap: 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--popover-border);
+  border-radius: 16px;
+  background: var(--popover-bg);
+  box-shadow: 0 8px 20px rgb(0 0 0 / 12%);
+  text-align: center;
+  user-select: none;
+}
+[data-theme="dark"] .workbench-shell .thinking-level-menu {
+  --slider-muted: #9e9e9e;
+  background: linear-gradient(#2a2a2a, #2d2d2d);
+  border-color: #444;
+  box-shadow: 0 8px 22px rgb(0 0 0 / 16%);
+}
+.workbench-shell .thinking-level-menu [hidden] { display: none; }
+.workbench-shell .thinking-slider-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  position: relative;
+  flex: none;
+  color: var(--slider-muted);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 1.42;
+}
+.workbench-shell .thinking-slider-value {
+  max-width: calc(100% - 48px);
+  color: color-mix(in srgb, var(--accent) 65%, var(--text-primary));
+  font-size: calc(13.3px * var(--ui-font-scale, 1));
+  line-height: 1.42;
+  font-weight: 500;
+  transition: color .2s;
+}
+.workbench-shell .thinking-slider-model,
+.workbench-shell .thinking-slider-reset,
+.workbench-shell .thinking-slider-infinity {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  color: inherit;
+  cursor: pointer;
+  transition: color .18s, background-color .18s, transform .22s var(--slider-ease);
+}
+.workbench-shell .thinking-slider-model { max-width: 96%; font: inherit; gap: 1px; }
+.workbench-shell .thinking-slider-model span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workbench-shell .thinking-slider-model .ui-icon { width: 10px; height: 10px; flex: none; }
+.workbench-shell .thinking-slider-model:enabled:hover { color: var(--text-primary); }
+.workbench-shell .thinking-slider-model:disabled { cursor: default; }
+.workbench-shell .thinking-slider-reset { position: absolute; top: -3px; right: -4px; width: 24px; height: 24px; }
+.workbench-shell .thinking-slider-reset:hover { background: rgb(128 128 128 / 15%); color: var(--text-primary); }
+.workbench-shell .thinking-slider-reset:active { transform: rotate(-45deg); }
+.workbench-shell .thinking-slider-reset svg,
+.workbench-shell .thinking-slider-infinity svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Keep the native range for keyboard, pointer and touch. Its transparent
+   thumb and the painted one travel over exactly the same inset distance. */
+.workbench-shell .thinking-slider-controls {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--slider-gap);
+  height: var(--slider-knob);
+}
+.workbench-shell .thinking-slider-track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  --thinking-fill: .5;
+  --slider-end: calc(var(--slider-knob) / 2 + (100% - var(--slider-knob)) * var(--thinking-fill));
+}
+.workbench-shell .thinking-slider-rail {
+  position: absolute;
+  inset: 4px 0;
+  border-radius: 99px;
+  overflow: hidden;
+  background: var(--thinking-track);
+  transition: right .32s var(--slider-ease);
+}
+.workbench-shell .thinking-slider-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--slider-end);
+  background: var(--action-bg);
+  transition: width .18s var(--slider-ease), background-color .2s;
+}
+.workbench-shell .thinking-slider-ticks {
+  position: absolute;
+  inset: 0 calc(var(--slider-knob) / 2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+  transition: opacity .15s;
+}
+.workbench-shell .thinking-slider-ticks > span { width: 3px; height: 3px; border-radius: 50%; background: var(--text-muted); opacity: .5; }
 .workbench-shell .thinking-slider-ticks > span.is-filled { background: var(--on-accent); opacity: .8; }
 .workbench-shell .thinking-slider-track[data-at-max="true"] .thinking-slider-ticks { opacity: 0; }
-.workbench-shell .thinking-slider-track[data-inert="true"] .thinking-slider-ticks { opacity: 0; }
-/* A disabled control has no scale: the thumb is removed rather than parked at 100%. */
-.workbench-shell .thinking-slider-track[data-inert="true"] #thinkingLevelSlider { visibility: hidden; }
-.workbench-shell #thinkingLevelSlider:disabled { opacity: .4; cursor: default; }
-.workbench-shell .thinking-level-btn[data-at-max="true"] .thinking-level-label { color: color-mix(in srgb, var(--thinking-max-ink) 82%, var(--text-primary)); }
-.workbench-shell .thinking-slider-feedback { color: var(--warning); font-size: calc(11px * var(--ui-font-scale, 1)); line-height: 1.4; }
-.workbench-shell .thinking-slider-feedback[hidden] { display: none; }
-/* States what the chosen level actually sends; hidden when the level is exact. */
-.workbench-shell .thinking-slider-note { color: var(--text-tertiary); font-size: calc(11px * var(--ui-font-scale, 1)); line-height: 1.45; }
-.workbench-shell .thinking-slider-note[hidden] { display: none; }
+.workbench-shell .thinking-slider-thumb,
+.workbench-shell .thinking-slider-infinity {
+  background: #fff;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 14%);
+}
+.workbench-shell .thinking-slider-thumb {
+  position: absolute;
+  left: var(--slider-end);
+  translate: -50% 0;
+  width: var(--slider-knob);
+  height: var(--slider-knob);
+  transition: left .18s var(--slider-ease), scale .22s var(--slider-ease);
+  pointer-events: none;
+}
+.workbench-shell .thinking-slider-infinity {
+  position: relative;
+  width: var(--slider-infinity);
+  height: var(--slider-infinity);
+  flex: none;
+  color: #656565;
+}
+.workbench-shell .thinking-slider-infinity svg { stroke-width: 2.2; }
+.workbench-shell .thinking-slider-infinity:hover { transform: scale(1.07); }
+.workbench-shell .thinking-slider-infinity:active { transform: scale(.94); }
+.workbench-shell .thinking-slider-infinity[aria-pressed="true"] { color: #532b97; }
+.workbench-shell .thinking-slider-infinity[aria-pressed="true"] svg { stroke-width: 2.8; }
+.workbench-shell #thinkingLevelSlider {
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: none;
+  border-radius: 99px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+.workbench-shell #thinkingLevelSlider::-webkit-slider-thumb { appearance: none; width: var(--slider-knob); height: var(--slider-knob); background: transparent; }
+.workbench-shell #thinkingLevelSlider::-moz-range-track,
+.workbench-shell #thinkingLevelSlider::-moz-range-progress { background: transparent; }
+.workbench-shell #thinkingLevelSlider::-moz-range-thumb { width: var(--slider-knob); height: var(--slider-knob); border: 0; background: transparent; }
+.workbench-shell .thinking-slider-track:has(input:active) .thinking-slider-thumb { scale: 1.04; }
+.workbench-shell .thinking-slider-track:has(input:active) :is(.thinking-slider-thumb, .thinking-slider-fill) { transition-duration: .08s; }
+.workbench-shell .thinking-level-menu[data-continuous="true"] .thinking-slider-rail { right: calc(0px - var(--slider-gap) - var(--slider-infinity) / 2); }
+.workbench-shell .thinking-level-menu[data-continuous="true"] .thinking-slider-thumb {
+  left: calc(100% + var(--slider-gap) + var(--slider-infinity) / 2);
+  scale: .82;
+  transition-duration: .32s;
+}
+
+/* Two repeating, differently paced fields of light keep the specks drifting
+   smoothly. Only transforms and opacity animate while the picker is idle. */
+.workbench-shell .thinking-slider-sheen, .workbench-shell .thinking-slider-flow {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity .24s;
+}
+.workbench-shell .thinking-slider-sheen {
+  width: 80%;
+  background: linear-gradient(100deg, transparent, #ddaeff38, transparent);
+}
+.workbench-shell .thinking-slider-flow::before,
+.workbench-shell .thinking-slider-flow::after {
+  content: '';
+  position: absolute;
+  inset: 0 -100% 0 0;
+  background-size: 50% 100%;
+  background-image:
+    radial-gradient(circle at 6% 70%, #ffffffcd .6px, transparent 1px),
+    radial-gradient(circle at 12% 62%, #ffffffbf .8px, transparent 1.5px),
+    radial-gradient(circle at 18% 58%, #ffffffb0 .55px, transparent 1px),
+    radial-gradient(circle at 30% 72%, #ffffffc4 .6px, transparent 1.1px),
+    radial-gradient(circle at 44% 46%, #ffffffb8 .8px, transparent 1.4px),
+    radial-gradient(circle at 50% 31%, #ffffffb0 .6px, transparent 1px),
+    radial-gradient(circle at 53% 58%, #ffffffbc .7px, transparent 1.25px),
+    radial-gradient(circle at 60% 45%, #ffffffb5 .6px, transparent 1.2px),
+    radial-gradient(circle at 64% 68%, #ffffffba .6px, transparent 1.1px),
+    radial-gradient(circle at 77% 44%, #ffffffbb 1px, transparent 1.9px),
+    radial-gradient(circle at 91% 60%, #ffffffa6 .8px, transparent 1.3px);
+}
+.workbench-shell .thinking-slider-flow::after {
+  opacity: .55;
+  background-image:
+    radial-gradient(circle at 9% 72%, white .6px, transparent 1.1px),
+    radial-gradient(circle at 54% 32%, white .65px, transparent 1.3px),
+    radial-gradient(circle at 67% 56%, white .6px, transparent 1px),
+    radial-gradient(circle at 92% 42%, white .9px, transparent 1.4px);
+}
+.workbench-shell .thinking-slider-track[data-at-max="true"] .thinking-slider-fill {
+  width: 100%;
+  background-image: linear-gradient(105deg, #225bda, #3c4cd9 17%, #9264fc 42%, #996cfc 68%, #6a57f2);
+}
+.workbench-shell .thinking-slider-track[data-at-max="true"] .thinking-slider-sheen { opacity: 1; animation: thinking-max-sheen 4s ease-in-out infinite alternate; }
+.workbench-shell .thinking-slider-track[data-at-max="true"] .thinking-slider-flow { opacity: .94; }
+.workbench-shell .thinking-slider-track[data-at-max="true"] .thinking-slider-flow::before { animation: thinking-max-flow 7s linear infinite; }
+.workbench-shell .thinking-slider-track[data-at-max="true"] .thinking-slider-flow::after { animation: thinking-max-flow 11s linear infinite; }
+@keyframes thinking-max-sheen { from { transform: translateX(-20%); } to { transform: translateX(55%); } }
+@keyframes thinking-max-flow { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+.workbench-shell .thinking-slider-fill::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: linear-gradient(105deg, #594082, #4b3375 40%, #583f7e 76%, #513777);
+  transition: opacity .26s;
+}
+.workbench-shell [data-continuous="true"] .thinking-slider-fill::before { opacity: 1; }
+.workbench-shell .thinking-level-menu[data-continuous="true"] .thinking-slider-sheen { opacity: .32; }
+.workbench-shell .thinking-level-menu[data-continuous="true"] .thinking-slider-flow::before {
+  filter: blur(.38px);
+  background-size: 25% 100%;
+}
+.workbench-shell .thinking-level-menu[data-continuous="true"] .thinking-slider-flow::after {
+  opacity: .78;
+  filter: blur(.35px);
+  background-image:
+    radial-gradient(circle at 10% 60%, white 1.1px, transparent 1.8px),
+    radial-gradient(circle at 15% 47%, white 1px, transparent 2px),
+    radial-gradient(circle at 30% 20%, white .9px, transparent 1.5px),
+    radial-gradient(circle at 43% 78%, white .7px, transparent 1.5px),
+    radial-gradient(circle at 54% 27%, white 1px, transparent 2px),
+    radial-gradient(circle at 70% 62%, white 1px, transparent 2px),
+    radial-gradient(circle at 86% 74%, white 1.25px, transparent 2.1px);
+}
+.workbench-shell .thinking-slider-feedback, .workbench-shell .thinking-slider-note { flex: none; font-size: calc(11px * var(--ui-font-scale, 1)); line-height: 1.45; color: var(--slider-muted); }
+.workbench-shell .thinking-slider-feedback { color: var(--warning); }
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .thinking-level-menu *,
+  html:not([data-motion="full"]) .thinking-slider-flow::before,
+  html:not([data-motion="full"]) .thinking-slider-flow::after,
+  html:not([data-motion="full"]) .thinking-slider-fill::before { animation: none !important; transition: none !important; }
+}
 /* Full access is a warning-yellow status, never an implied permission change. */
 .workbench-shell { --permission-full-color: #956600; }
 [data-theme="dark"] .workbench-shell { --permission-full-color: #e2bd00; }
@@ -787,11 +1072,10 @@ html[data-motion="reduced"] .label-glow { display: none; }
 .archive-manager-row button:hover, .archive-close:hover { background: var(--shell-hover); }
 .archive-close { display: block; margin: 18px 0 0 auto; }
 @media (min-width: 761px) {
-  body.left-panel-hidden .sidebar, body.left-panel-hidden .panel-resizer-sidebar,
-  body.right-panel-hidden .files-panel, body.right-panel-hidden .panel-resizer-files { display: none; }
+  body.left-panel-hidden .panel-resizer-sidebar { display: none; }
 }
 @media (max-width: 760px) {
-  #leftPanelToggle, #rightPanelToggle { display: none; }
+  #leftPanelToggle { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   html:not([data-motion="full"]) .stream-reveal { animation: none; }
@@ -877,12 +1161,10 @@ html[data-motion="reduced"] .stream-reveal { animation: none; }
 .workbench-shell .session-item-more { opacity: .55; }
 .workbench-shell .session-item:is(:hover, :focus-within) .session-item-more,
 .workbench-shell .session-item-more[aria-expanded="true"] { opacity: 1; }
-.workbench-shell .files-panel-header { padding: 8px 12px 0; }
 .workbench-shell .files-panel-title { min-height: 30px; margin-bottom: 4px; gap: 8px; font-size: calc(13px * var(--ui-font-scale, 1)); }
 .workbench-shell #filesPanelTitle { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: default; }
 .workbench-shell #filesPanelTitle[title] { cursor: help; }
 .workbench-shell .files-panel-actions { flex: 0 0 auto; gap: 2px; }
-.workbench-shell .files-path { display: none !important; }
 .workbench-shell .files-crumb { gap: 3px; margin: 2px -4px 6px; }
 .workbench-shell .files-crumb button { min-height: 28px; padding: 4px; border-radius: 6px; color: var(--text-secondary); font-size: calc(12px * var(--ui-font-scale, 1)); }
 .workbench-shell .files-crumb button:hover { color: var(--text-primary); background: var(--shell-hover); }
@@ -969,17 +1251,14 @@ html[data-motion="reduced"] .stream-reveal { animation: none; }
 [data-window-expanded="true"] .window-restore-icon { display:block; }
 [data-window-expanded="true"] .window-maximize-icon { display:none; }
 [data-window-chrome="custom"] .workbench-header { -webkit-app-region:drag; app-region:drag; user-select:none; gap:12px; }
-[data-window-chrome="custom"] .workbench-header-actions { margin-left:auto; }
 [data-window-chrome="custom"] .workbench-header :is(button,input,a),
 [data-window-chrome="custom"] .window-controls { -webkit-app-region:no-drag; app-region:no-drag; }
 [data-window-chrome="custom"] .sidebar .brand-row { -webkit-app-region:drag; app-region:drag; }
-/* Leave a straight edge hit target to Electron, while drawing one quiet border. */
-[data-window-chrome="custom"][data-window-expanded="false"] body::after { content:""; position:fixed; inset:0; border:1px solid var(--border-strong); border-radius:12px; pointer-events:none; z-index:2147483646; }
+/* The native window owns the outer contour (DWM or the Win10 window region).
+   A second CSS outline does not follow that curve at every display scale. */
 @media (max-width:1000px) {
   [data-window-chrome="custom"] .workbench-header { padding-left:16px; padding-right:0; gap:8px; }
   [data-window-chrome="custom"] .window-controls { margin-right:0; }
-  [data-window-chrome="custom"] #shellOpenProject span { display:none; }
-  [data-window-chrome="custom"] #shellProjectCrumb { max-width:130px; }
 }
 .window-resize-handle { position:fixed; z-index:2147483647; -webkit-app-region:no-drag; app-region:no-drag; touch-action:none; }
 .window-resize-handle[data-edge="n"] { top:0; left:12px; right:12px; height:5px; cursor:n-resize; }
@@ -1008,13 +1287,32 @@ html[data-motion="reduced"] .stream-reveal { animation: none; }
 [data-ui-scaled="true"] .workbench-shell .sessions-title { white-space:nowrap; padding-left:4px; }
 [data-ui-scaled="true"] .workbench-shell .sessions-header { height:auto; min-height:calc(32px * var(--ui-icon-scale,1)); flex-wrap:wrap; gap:4px; }
 [data-ui-scaled="true"] .workbench-shell .sidebar-sessions { margin-top:12px; }
-[data-ui-scaled="true"] .workbench-shell .workbench-breadcrumb { flex:1; overflow:hidden; }
-[data-ui-scaled="true"] .workbench-shell .workbench-breadcrumb #shellProjectCrumb { min-width:0; }
-@media (max-width:1100px) {
-  [data-ui-scaled="true"] .workbench-shell #shellOpenProject span { display:none; }
-  [data-ui-scaled="true"] .workbench-shell .workbench-breadcrumb > :not(strong) { display:none; }
+/* Use the space left by the sidebar and the desktop window controls, not
+   the viewport width. Keep all three actions in the same row. */
+@container header-tools (max-width: 440px) {
+  /* Longer translations fit under the icon on a narrow title bar. */
+  .workbench-header-actions .shell-toolbar-button:not(:lang(zh)) {
+    flex-direction: column;
+    gap: 1px;
+    padding: 0 3px;
+    min-width: 0;
+    min-height: 34px;
+    font-size: min(13px, 5.6cqi);
+    line-height: 1.1;
+  }
+  .workbench-header-actions .shell-toolbar-button:not(:lang(zh)) .ui-icon { zoom: 1; width: 16px; height: 16px; }
 }
-[data-ui-scaled="true"] .workbench-shell .sidebar { min-width:min(36vw,calc(180px * var(--ui-font-scale,1))); }
+@container header-tools (max-width: 300px) {
+  .workbench-header-actions .shell-toolbar-button:lang(zh) {
+    gap: 2px;
+    padding: 0 3px;
+    font-size: min(6.8cqi, calc(11px * var(--ui-font-scale, 1)));
+  }
+  .workbench-header-actions .shell-toolbar-button:lang(zh) .ui-icon { zoom: 1; }
+}
+@media (max-width: 760px) {
+  [data-ui-scaled="true"] .workbench-shell .sidebar { min-width:min(36vw,calc(180px * var(--ui-font-scale,1))); }
+}
 
 /* =============================================================================
    Surface + motion scale, after DeepSeek Harness (dsh).
@@ -1083,7 +1381,7 @@ html[data-motion="reduced"] .stream-reveal { animation: none; }
 /* Popovers enter from their anchor. Menus that open upward use the bottom
    edge as the origin so the content grows out of the trigger. */
 .workbench-shell :is(.skill-add-menu, .files-context-menu, .text-context-menu,
-  .thinking-level-menu, .context-compaction-menu, .permission-mode-menu,
+  .context-compaction-menu, .permission-mode-menu,
   .checkpoint-popover) {
   animation: ds-pop-in var(--ds-dur-2) var(--ds-ease-spring);
   transform-origin: center top;

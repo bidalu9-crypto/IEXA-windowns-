@@ -209,6 +209,11 @@ function applySessionContextStatus(sessionId, context) {
   const known = (provided ? context : null) || (sessionId ? contextStatusBySession.get(sessionId) : null);
   if (!known) { resetContextStatus(); return; }
   if (sessionId) contextStatusBySession.set(sessionId, known);
+  // A new session may inherit a stale ring from the previous conversation if the
+  // SSE has not arrived yet. Paint the known value only when it belongs to the
+  // session the user is actually looking at; otherwise leave the ring at 0.
+  if (currentSessionId !== visibleSessionId) return;
+  if (sessionId && sessionId !== visibleSessionId) return;
   handleContextStatus(known, sessionId);
 }
 

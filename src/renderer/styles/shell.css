@@ -1,11 +1,10 @@
 /**
- * App shell: sidebar, session list, search, view switching, chat frame and the
- * focus control that reveals the side panels.
+ * App shell: sidebar, session list, search, view switching and chat frame.
  */
 
 /* Sidebar */
 .sidebar {
-  width: 240px;
+  width: var(--sidebar-width, 315px);
   background: var(--bg-secondary);
   /* The divider is drawn once by .panel-resizer, so no border here. */
   border-right: 0;

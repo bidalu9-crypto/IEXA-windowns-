@@ -147,8 +147,9 @@
       if (opening) {
         const rect = main.getBoundingClientRect();
         menu.style.position = 'fixed';
-        menu.style.top = Math.round(rect.bottom + 4) + 'px';
-        menu.style.left = Math.round(Math.min(rect.left, window.innerWidth - 220)) + 'px';
+        const scale = menu.currentCSSZoom || 1;
+        menu.style.top = Math.round((rect.bottom + 4) / scale) + 'px';
+        menu.style.left = Math.round(Math.min(rect.left / scale, window.innerWidth / scale - 220)) + 'px';
       }
     });
     menu.addEventListener('click', (event) => event.stopPropagation());

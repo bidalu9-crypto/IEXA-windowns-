@@ -52,12 +52,8 @@
 .profile-avatar .ui-icon { width: 17px; height: 17px; fill: currentColor; }
 .profile-avatar .provider-logo path { fill: currentColor; }
 .settings-page .profile-card { gap: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-primary); }
-.settings-page .profile-card:hover { border-color: var(--border-strong); background: var(--bg-primary); }
-.settings-page .profile-card.active { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent) 8%, var(--bg-primary)); }
-.profile-card.active .profile-avatar { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); background: var(--accent-light); color: var(--accent); }
 .profile-card-title { display: flex; align-items: center; gap: 8px; margin-bottom: 1px; }
 .settings-page .profile-card-name { margin: 0; font-size: 13px; font-weight: 600; }
-.profile-active-chip { padding: 1px 7px; border-radius: 999px; background: var(--accent-light); color: var(--accent); font-size: 10px; font-weight: 600; }
 .settings-page .profile-card-detail { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-muted); }
 .profile-card-detail .profile-provider { color: var(--text-secondary); font-weight: 550; }
 .profile-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -65,7 +61,6 @@
 .profile-provider-chip { flex: 0 0 auto; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-secondary); font-size: 10.5px; white-space: nowrap; }
 .settings-page .profile-card-actions { gap: 2px; opacity: .55; transition: opacity .15s ease; }
 .settings-page .profile-card:hover .profile-card-actions,
-.settings-page .profile-card.active .profile-card-actions,
 .settings-page .profile-card:focus-within .profile-card-actions { opacity: 1; }
 @media (hover: none) { .settings-page .profile-card-actions { opacity: 1; } }
 .settings-page .profile-empty { padding: 30px 16px 34px; color: var(--text-muted); font-size: 12.5px; text-align: center; }
@@ -73,21 +68,89 @@
 /* Model editor: fixed header and footer, grouped body. */
 /* Scoped to the model editor: the skill editor shares the overlay classes but
    keeps its own single-column document layout. */
-#profileEditorOverlay .profile-editor { display: flex; flex-direction: column; width: min(660px, calc(100vw - 32px)); max-height: min(86vh, 820px); padding: 0; border-radius: 18px; overflow: hidden; }
-#profileEditorOverlay .profile-editor-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 22px 14px; border-bottom: 1px solid var(--border); background: var(--bg-secondary); }
-#profileEditorOverlay .profile-editor-head h3 { margin: 0 0 3px; font-size: 16px; font-weight: 620; }
+#profileEditorOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483640 !important;
+  isolation: isolate;
+}
+#profileEditorOverlay[style*="display:none"] { display: none !important; }
+#profileEditorOverlay[style*="display:flex"] { display: flex !important; align-items: center; justify-content: center; }
+#profileEditorOverlay .profile-editor {
+  display: flex;
+  flex-direction: column;
+  width: min(660px, calc(100vw - 32px));
+  max-height: min(78vh, 720px);
+  padding: 0;
+  border-radius: 18px;
+  overflow: hidden;
+}
+#profileEditorOverlay .profile-editor-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 14px 22px 10px; border-bottom: 1px solid var(--border); background: var(--bg-secondary); }
+#profileEditorOverlay .profile-editor-head h3 { margin: 0 0 2px; font-size: 16px; font-weight: 620; }
 #profileEditorOverlay .profile-editor-sub { margin: 0; color: var(--text-muted); font-size: 11.5px; }
-#profileEditorOverlay .profile-editor-close { width: 28px; height: 28px; flex: 0 0 28px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text-secondary); font-size: 18px; line-height: 1; cursor: pointer; }
+#profileEditorOverlay .profile-editor-close { width: 32px; height: 32px; flex: 0 0 32px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text-secondary); font-size: 18px; line-height: 1; cursor: pointer; }
 #profileEditorOverlay .profile-editor-close:hover { background: var(--bg-tertiary); color: var(--text-primary); }
-#profileEditorOverlay .profile-editor-body { padding: 2px 22px 8px; overflow-y: auto; }
-#profileEditorOverlay .editor-section { padding: 14px 0 4px; border-top: 1px solid var(--border); }
-#profileEditorOverlay .editor-section:first-child { padding-top: 16px; border-top: 0; }
-#profileEditorOverlay .editor-section h4 { margin: 0 0 10px; color: var(--text-muted); font-size: 10.5px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; }
-#profileEditorOverlay .setting-group { margin-bottom: 14px; }
-#profileEditorOverlay .profile-editor-body .setting-group:last-child { margin-bottom: 6px; }
-#profileEditorOverlay .profile-editor-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 22px; border-top: 1px solid var(--border); background: var(--bg-secondary); }
+#profileEditorOverlay .profile-editor-body { min-height: 0; padding: 0 22px 6px; overflow-y: auto; }
+#profileEditorOverlay .editor-section { padding: 10px 0 2px; border-top: 1px solid var(--border); }
+#profileEditorOverlay .editor-section:first-child { padding-top: 12px; border-top: 0; }
+#profileEditorOverlay .editor-section h4 { margin: 0 0 7px; color: var(--text-muted); font-size: 10.5px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; }
+#profileEditorOverlay .setting-group { margin-bottom: 10px; }
+#profileEditorOverlay .profile-editor-body .setting-group:last-child { margin-bottom: 4px; }
+#profileEditorOverlay .profile-editor-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 22px; border-top: 1px solid var(--border); background: var(--bg-secondary); }
 #profileEditorOverlay .profile-editor-actions .btn-primary,
-#profileEditorOverlay .profile-editor-actions .btn-secondary { flex: 0 0 auto; width: auto; padding: 9px 18px; }
+#profileEditorOverlay .profile-editor-actions .btn-secondary { flex: 0 0 auto; width: auto; padding: 8px 18px; }
+
+/* Keep the picker inside the editor's scrollable body, with Save always in reach. */
+#profileEditorOverlay .profile-model-picker {
+  margin-top: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  overflow: hidden;
+}
+#profileEditorOverlay .profile-model-picker [hidden] { display: none; }
+.profile-model-picker summary, .profile-model-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.profile-model-picker summary { cursor: pointer; min-height: 40px; list-style: none; font-weight: 550; }
+.profile-model-picker summary::-webkit-details-marker { display: none; }
+.profile-model-picker summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border: solid var(--text-muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg) translate(-2px, -2px);
+}
+.profile-model-picker[open] summary::after { transform: rotate(225deg) translate(-1px, -1px); }
+#profileModelCount { margin-inline-start: auto; color: var(--accent); font-size: .9em; }
+.profile-model-tools { border-top: 1px solid var(--border); }
+#profileModelFilter { flex: 1; min-width: 0; min-height: 32px; padding: 5px 9px; }
+#profileModelClear { border: 0; padding: 6px 0; background: transparent; font: inherit; color: var(--text-secondary); cursor: pointer; }
+#profileModelClear:hover { color: var(--accent); }
+#profileModelClear:disabled { opacity: .5; cursor: default; }
+#profileModelOptions { max-height: min(28vh, 244px); overflow-y: auto; padding: 0 5px 5px; }
+#profileModelOptions label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+  font: inherit;
+}
+#profileModelOptions label:hover { background: var(--shell-hover); }
+#profileModelOptions label:has(:checked) { background: var(--accent-light); }
+#profileModelOptions input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; flex: none; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
+#profileModelOptions label:focus-within { outline: 1px solid var(--accent); outline-offset: -1px; }
+#profileModelNoMatches { margin: 0; padding: 6px 12px 12px; }
 
 @media (max-width: 720px) {
   .settings-page { padding: 24px 16px 56px; }

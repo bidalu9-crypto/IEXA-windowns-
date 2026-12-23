@@ -76,8 +76,7 @@
     return { done, active, pending: todos.length - done - active };
   }
 
-  function progressLabel() {
-    const { done, active, pending } = counts();
+  function progressLabel({ done, active, pending }) {
     const parts = [];
     if (done) parts.push(t('dock.done', done + ' done', { count: done }));
     if (active) parts.push(t('dock.active', active + ' in progress', { count: active }));
@@ -115,19 +114,26 @@
     section.setAttribute('aria-label', t('dock.plan', 'Tasks'));
     section.innerHTML =
       '<div class="dock-head">' +
-        '<button type="button" class="dock-toggle" aria-expanded="false">' +
+        '<button type="button" class="dock-toggle" aria-expanded="false" aria-controls="planDockList">' +
           '<span class="dock-lead" aria-hidden="true">' + icon('check') + '</span>' +
           '<span class="dock-title">' + t('dock.plan', 'Tasks') + '</span>' +
-          '<span class="dock-progress"></span>' +
+          '<span class="dock-current"></span>' +
+          '<span class="dock-progress" role="status" aria-live="polite"></span>' +
+          '<span class="dock-fraction" aria-hidden="true"></span>' +
           '<span class="dock-chevron" aria-hidden="true">' + icon('chevron-down') + '</span>' +
         '</button>' +
         '<button type="button" class="dock-dismiss" aria-label="' + t('dock.hide', 'Hide') + '">' + icon('close') + '</button>' +
       '</div>' +
-      '<ul class="dock-list" role="list"></ul>';
+      '<div class="dock-meter" role="progressbar" aria-valuemin="0"><span></span></div>' +
+      '<ul id="planDockList" class="dock-list" role="list" hidden></ul>';
 
     const toggle = section.querySelector('.dock-toggle');
     const list = section.querySelector('.dock-list');
     const progress = section.querySelector('.dock-progress');
+    const current = section.querySelector('.dock-current');
+    const fraction = section.querySelector('.dock-fraction');
+    const meter = section.querySelector('.dock-meter');
+    meter.setAttribute('aria-label', t('dock.plan', 'Tasks'));
     const dismiss = section.querySelector('.dock-dismiss');
 
     toggle.addEventListener('click', () => {
@@ -146,13 +152,58 @@
     } else {
       host.appendChild(section);
     }
-    ui = { section, toggle, list, progress };
+    ui = { section, toggle, list, progress, current, fraction, meter, ratio: 0 };
     return ui;
   }
 
   function ensure() {
     if (ui && ui.section.isConnected) return ui;
     return build();
+  }
+
+  function updateMeter(el, done) {
+    const target = done / todos.length;
+    const meter = el.meter;
+    const from = el.ratio;
+    const animate = window.IexaMotion && el.owner === sessionId;
+    el.owner = sessionId;
+    meter.setAttribute('aria-valuenow', String(done));
+    meter.setAttribute('aria-valuemax', String(todos.length));
+    const paint = value => {
+      el.ratio = value;
+      meter.firstElementChild.style.transform = 'scaleX(' + value + ')';
+    };
+    if (!animate) {
+      window.IexaMotion?.cancel(meter, 'progress');
+      paint(target);
+    } else if (el.target !== target) {
+      window.IexaMotion.tween(meter, 'progress', 520, progress => {
+        paint(window.IexaMotion.lerp(from, target, progress));
+      });
+    }
+    el.target = target;
+  }
+
+  function resetMeter(el) {
+    window.IexaMotion?.cancel(el.meter, 'progress');
+    el.owner = null;
+  }
+
+  // Keep the existing list and row nodes. Updating one step must not reset
+  // the list's scroll position or replay the other steps' feedback.
+  function updateRows(list) {
+    while (list.children.length > todos.length) list.lastElementChild.remove();
+    todos.forEach((item, index) => {
+      let row = list.children[index];
+      if (!row) {
+        row = document.createElement('li');
+        row.innerHTML = '<span class="dock-dot" role="img"></span><span class="dock-item-text"></span>';
+        list.appendChild(row);
+      }
+      row.className = 'dock-list-item ' + statusClass(item.status);
+      row.firstElementChild.setAttribute('aria-label', statusLabel(item.status));
+      if (row.lastElementChild.textContent !== item.content) row.lastElementChild.textContent = item.content;
+    });
   }
 
   function render() {
@@ -162,34 +213,28 @@
     if (!visible) clearAutoHide();
     el.section.hidden = !visible;
     if (!visible) {
+      resetMeter(el);
       if (window.IexaComposerDock) window.IexaComposerDock.refresh();
       return;
     }
+    const totals = counts();
+    const { done, active, pending } = totals;
+    const label = progressLabel(totals);
+    const current = todos.find(item => item.status === 'in_progress')?.content || '';
+    el.section.dataset.complete = String(done === todos.length);
     el.toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     el.section.dataset.collapsed = collapsed ? 'true' : 'false';
-    el.progress.textContent = progressLabel();
+    if (el.progress.textContent !== label) el.progress.textContent = label;
+    if (el.current.textContent !== current) el.current.textContent = current;
+    el.toggle.title = [current, label].filter(Boolean).join(WIDE_DOT);
+    el.fraction.textContent = done + '/' + todos.length;
+    updateMeter(el, done);
+    if (!collapsed) updateRows(el.list);
     el.list.hidden = collapsed;
-    el.list.replaceChildren();
-    if (!collapsed) {
-      for (const item of todos) {
-        const li = document.createElement('li');
-        li.className = 'dock-list-item ' + statusClass(item.status);
-        const dot = document.createElement('span');
-        dot.className = 'dock-dot';
-        dot.setAttribute('role', 'img');
-        dot.setAttribute('aria-label', statusLabel(item.status));
-        const text = document.createElement('span');
-        text.className = 'dock-item-text';
-        text.textContent = item.content;
-        li.append(dot, text);
-        el.list.appendChild(li);
-      }
-    }
     if (window.IexaComposerDock) window.IexaComposerDock.refresh();
 
     // Every row is settled, so the plan has nothing left to report. Leave the
     // finished state on screen long enough to read, then get out of the way.
-    const { active, pending } = counts();
     if (!active && !pending) {
       if (!autoHideTimer) {
         autoHideTimer = window.setTimeout(() => {
@@ -234,11 +279,10 @@
       restoreDismissal();
     }
 
-    const seen = new Set();
+    // Each snapshot replaces the plan. Identically worded steps can have
+    // different statuses, so each contributes to the total.
     todos = (Array.isArray(items) ? items : []).filter((item) => {
       if (!item || typeof item.content !== 'string') return false;
-      if (seen.has(item.content)) return false;
-      seen.add(item.content);
       return ['completed', 'in_progress', 'pending'].includes(item.status);
     });
     // A new plan must survive an earlier dismissal; only the same plan stays
@@ -258,8 +302,8 @@
     if (ownerSessionId && ownerSessionId !== sessionId) return;
     clearAutoHide();
     if (!todos.length) return;
-    dismissedSignature = signature();
-    persistDismissal();
+    // A stream reader also finishes on navigation. Only an explicit dismiss
+    // or the all-done timer may persist a dismissal across a reload.
     todos = [];
     render();
   }
@@ -271,7 +315,7 @@
       if (!Array.isArray(calls)) continue;
       for (let j = calls.length - 1; j >= 0; j -= 1) {
         const call = calls[j];
-        if (!call || call.name !== 'todo_write' || !call.result) continue;
+        if (!call || call.name !== 'todo_write' || !call.result || call.result.success === false) continue;
         const list = call.result.todos;
         if (Array.isArray(list) && list.length) return list;
         if (Array.isArray(call.args && call.args.todos) && call.args.todos.length) return call.args.todos;
@@ -285,7 +329,12 @@
     sessionId = '';
     todos = [];
     dismissedSignature = '';
-    if (ui) ui.section.hidden = true;
+    if (ui) {
+      ui.section.hidden = true;
+      ui.list.hidden = true;
+      ui.list.replaceChildren();
+      resetMeter(ui);
+    }
     if (window.IexaComposerDock) window.IexaComposerDock.refresh();
   }
 

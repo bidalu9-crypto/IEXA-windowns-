@@ -37,7 +37,7 @@ const rendererActions = Object.freeze({
   saveWebDAVConfig: () => saveWebDAVConfig(),
   testWebDAV: () => testWebDAV(),
   syncNow: () => syncNow(),
-  switchSession: (value) => switchSession(value),
+  switchSession: (value) => { closeMobileDrawers(); return switchSession(value); },
   openSearchHit: (value) => openSearchHit(value),
   startRename: (value) => startRename(value),
   deleteSession: (value) => deleteSession(value),
@@ -49,9 +49,10 @@ const rendererActions = Object.freeze({
     const categoryId = control?.dataset?.categoryId || '';
     return assignSessionCategory(value, categoryId);
   },
+  detachSessionProject: (value) => setSessionProject(value, ''),
+  attachSessionProject: (value) => setSessionProject(value, typeof projectRoot !== 'undefined' ? projectRoot : ''),
   toggleToolBody: (value) => toggleToolBody(value),
   removeAttachment: (value) => removeAttachment(value),
-  activateProfile: (value) => activateProfile(value),
   editProfile: (value) => editProfile(value),
   deleteProfile: (value) => deleteProfile(value),
   rewindCheckpoint: (value) => rewindCheckpoint(value),
@@ -66,11 +67,6 @@ document.addEventListener('click', (event) => {
   event.stopPropagation();
   Promise.resolve().then(() => action(control.dataset.uiArg || '', control)).catch(console.error);
 }, true);
-document.addEventListener('change', (event) => {
-  if (event.target.dataset.uiChange === 'select-profile-model' && event.target.value) {
-    document.getElementById('profileEditorModel').value = event.target.value;
-  }
-});
 
 // Transcript anchors are plain links: the sanitizer strips `target`, and the
 // Electron navigation guard refuses to leave the app. Route the click to the
@@ -493,6 +489,8 @@ function snapshotActiveSessionRuntime(detachSurface = false) {
   // Only a user-initiated session switch moves visible DOM into storage.
   // Background SSE updates render against the detached fragment directly.
   if (detachSurface && currentSessionId === visibleSessionId) {
+    if (typeof cancelChatFollow === 'function') cancelChatFollow();
+    if (typeof clearTurnAnchor === 'function') clearTurnAnchor();
     // Read the viewport BEFORE moving the children: emptying the surface
     // collapses its scroll box, and every read after that point is 0. That is
     // why a reader who had scrolled up came back to the newest line instead of
@@ -734,7 +732,7 @@ function syncActiveSessionUI() {
   chatInput.disabled = false;
   if (typeof attachBtn !== 'undefined' && attachBtn) attachBtn.disabled = false;
   statusDot.className = processing ? 'status-dot processing' : 'status-dot';
-  setStatusText(processing ? IexaI18n.t('msg.processing') : IexaI18n.t('msg.ready'));
+  setStatusText(stopBtn.disabled ? '正在停止…' : IexaI18n.t(processing ? 'msg.processing' : 'msg.ready'));
   if (latestContextStatus) applySessionContextStatus(currentSessionId);
   else resetContextStatus();
   updateComposerForQueue();
@@ -795,6 +793,7 @@ function restoreChatViewScroll() {
 // animation can run leaves it on the pane for 400ms, and the next switch then
 // pays for a forced layout to restart an animation nobody sees.
 function viewAnimationsEnabled() {
+  if (window.IexaMotion) return !window.IexaMotion.reduced();
   const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
   return !reduced || getMotionMode() === 'full';
 }
@@ -869,13 +868,15 @@ document.querySelectorAll('.nav-btn').forEach((btn) => {
 // =============================================================================
 
 let soulSaving = false;
-let soulState = { metadata: { name: 'iExA', style: '', lang: 'auto' }, body: '' };
+let soulState = { metadata: { name: '', style: '', lang: 'auto' }, body: '' };
 let soulSaveFeedbackTimer = null;
 
 function soulName() {
   const stored = String(soulState?.metadata?.name || '').trim();
-  // Souls saved before the brand rename still carry the all-caps spelling, and
-  // this value drives the sidebar wordmark, so map it back to the product form.
+  // 这个名字只用于界面（侧边栏标题、消息标签），不写入 SOUL.md、不进提示词。
+  // SOUL.md 里的 name 现在默认为空，没设名字时界面用产品自己的品牌名顶上，
+  // 免得侧边栏和每条消息的标签变成空白。早期版本把品牌写成全大写（IEXA）的，
+  // 同样按"未设置"处理。
   if (!stored || stored === 'IEXA') return 'iExA';
   return stored;
 }
@@ -909,7 +910,9 @@ function estimateSoulTokens(text) {
 function soulFormValue() {
   return {
     metadata: {
-      name: document.getElementById('soulName')?.value || 'iExA',
+      // 不再默认填 'iExA'：输入框空着就存空，否则每次保存都会把品牌名写回
+      // SOUL.md，删掉 workspace 重建之后也还是它。
+      name: document.getElementById('soulName')?.value || '',
       style: document.getElementById('soulStyle')?.value || '',
       lang: document.getElementById('soulLanguage')?.value || 'auto',
     },
@@ -927,17 +930,17 @@ function applySoulIdentity() {
     const title = welcome.querySelector('h2');
     // Natural chat owns its own opening line; the product headline would
     // overwrite it on every soul refresh.
-    if (title && !welcome.classList.contains('is-natural')) title.textContent = IexaI18n.t('ui.9');
+    if (title && !welcome.classList.contains('is-natural')) title.textContent = IexaI18n.t('ui.startNow');
   }
 }
 
 function updateSoulPreview() {
   const value = soulFormValue();
-  const name = String(value.metadata.name || '').trim() || 'iExA';
+  const name = String(value.metadata.name || '').trim();
   const style = String(value.metadata.style || '').trim();
   const nameEl = document.getElementById('soulPreviewName');
   const styleEl = document.getElementById('soulPreviewStyle');
-  if (nameEl) nameEl.textContent = name;
+  if (nameEl) nameEl.textContent = name || '（未设置）';
   if (styleEl) styleEl.textContent = style || '未设置风格';
   const body = document.getElementById('soulBody');
   const count = estimateSoulTokens(body?.value || '');
@@ -1593,6 +1596,7 @@ function cloneAttachments(list) {
 
 /** Status line for whatever is waiting on this conversation. */
 function followUpStatusText() {
+  if (sessionRuntimes.get(currentSessionId)?.turnStopPending) return '正在停止…';
   const waiting = promptQueue.filter((p) => p.sessionId === currentSessionId);
   if (!waiting.length) return '处理中...';
   const mode = waiting[waiting.length - 1].mode || followUpMode;
@@ -1639,7 +1643,7 @@ function enqueuePrompt(opts) {
     const badge = document.createElement('div');
     badge.className = 'steer-badge';
     badge.innerHTML = '<span class="steer-badge-icon">↳</span>'
-      + '<span class="steer-badge-text">立即插入 · 正在停止当前步骤</span>';
+      + '<span class="steer-badge-text">立即插入 · 等待当前步骤结束</span>';
     el.appendChild(badge);
   }
 
@@ -1661,34 +1665,11 @@ function enqueuePrompt(opts) {
  * after the server confirms the previous stream has stopped.
  */
 function requestImmediateQueueHandoff(sessionId = currentSessionId) {
-  if (!sessionId) return;
-  const runtime = runtimeForSession(sessionId);
-  if (runtime.queueHandoffPending) return;
-  runtime.queueHandoffPending = true;
-  runtime.turnStopPending = true;
-  runtime.stopRecoveryDeadline = Date.now() + 6000;
-  runtime.suppressQueueDrain = false;
+  if (!sessionId || sessionId !== currentSessionId) return;
+  // Snapshot the newly queued prompt even if Stop is already in flight.
+  suppressQueueDrain = false;
   snapshotActiveSessionRuntime();
-  setStatusText(followUpStatusText());
-  hideWaitingIndicator();
-  fetch(API_BASE + '/api/cancel?sessionId=' + encodeURIComponent(sessionId), { method: 'POST', signal: AbortSignal.timeout(3000) })
-    .then(async (response) => {
-      if (!response.ok) throw new Error('当前任务未能中断');
-      const acknowledgement = await response.json().catch(() => ({}));
-      if (!runtime.turnStopPending) return;
-      const token = runtime.activeChatTurnToken;
-      if (acknowledgement.settled === true) {
-        withSessionRuntime(sessionId, () => { handleCancelled(token); snapshotActiveSessionRuntime(); });
-      } else recoverStoppedChatTurn(sessionId, token);
-    })
-    .catch((error) => {
-      runtime.queueHandoffPending = false;
-      console.warn('[Queue] immediate handoff failed', error);
-      // Keep the prompt queued; a normal completion can still drain it.
-      if (sessionId === currentSessionId) setStatusText(IexaI18n.t('msg.steerQueued'));
-      if (!runtime.isProcessing) scheduleQueueDrain(sessionId);
-      snapshotActiveSessionRuntime();
-    });
+  return stopProcessing({ handoff: true });
 }
 
 /** Withdraw a queued bubble before it is drained. */
@@ -1892,7 +1873,6 @@ async function drainQueuedPrompts(sessionId = currentSessionId) {
   if (!(runtime.promptQueue || []).some((p) => p.sessionId === sessionId)) return;
 
   runtime.isDrainingQueue = true;
-  runtime.queueHandoffPending = false;
   try {
     while (!runtime.suppressQueueDrain && !runtime.isProcessing) {
       const queue = runtime.promptQueue || [];
@@ -1937,39 +1917,16 @@ function scheduleQueueDrain(sessionId = currentSessionId) {
 // Landing layout
 // =============================================================================
 
-/**
- * While the empty-session hero is on screen the composer belongs with it in the
- * page centre (DeepSeek-style landing). The moment a message exists the dock
- * wins again. The class lives on the view so the CSS can scope everything.
- */
+// The welcome state controls the hero, workspace chip and watermark.
 function syncWelcomeLayout() {
   const view = document.getElementById('view-chat');
   if (!view) return;
   view.classList.toggle('is-welcome', !!chatMessages.querySelector('.welcome'));
 }
 
-/**
- * Drop the hero and glide the composer down to its dock. The layout jump is
- * inverted into a transform first (FLIP), so the move reads as one motion
- * instead of a teleport.
- */
 function dismissWelcome() {
-  const welcome = chatMessages.querySelector('.welcome');
-  if (!welcome) { syncWelcomeLayout(); return; }
-  const composer = document.querySelector('.chat-input-area');
-  const before = composer?.getBoundingClientRect();
-  welcome.remove();
+  chatMessages.querySelector('.welcome')?.remove();
   syncWelcomeLayout();
-  const after = composer?.getBoundingClientRect();
-  if (!before || !after || typeof composer.animate !== 'function') return;
-  if (window.IexaChatPresentation?.reducedMotion?.()) return;
-  const dx = before.left - after.left;
-  const dy = before.top - after.top;
-  if (!dx && !dy) return;
-  composer.animate(
-    [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0, 0)' }],
-    { duration: 420, easing: 'cubic-bezier(.22,.61,.36,1)' },
-  );
 }
 window.dismissWelcome = dismissWelcome;
 window.syncWelcomeLayout = syncWelcomeLayout;
@@ -2147,11 +2104,11 @@ async function sendMessage(event) {
 /**
  * Run one user→assistant chat turn (SSE). Shared by normal send + queue drain.
  */
-async function uploadLargeAttachment(attachment, sessionId) {
+async function uploadLargeAttachment(attachment, sessionId, signal) {
   const file = attachment.file;
   if (!file || file.size <= MAX_ATTACH_BYTES) return attachment;
   const initResponse = await fetch(API_BASE + '/api/uploads/init', {
-    method: 'POST',
+    method: 'POST', signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sessionId, name: attachment.name, mime: attachment.mime, kind: attachment.kind, size: file.size }),
   });
@@ -2162,7 +2119,7 @@ async function uploadLargeAttachment(attachment, sessionId) {
   while (offset < file.size) {
     const chunk = file.slice(offset, Math.min(file.size, offset + chunkBytes));
     const response = await fetch(API_BASE + '/api/uploads/chunk?uploadId=' + encodeURIComponent(init.uploadId) + '&offset=' + offset, {
-      method: 'POST',
+      method: 'POST', signal,
       headers: { 'Content-Type': 'application/octet-stream' },
       body: chunk,
     });
@@ -2170,10 +2127,10 @@ async function uploadLargeAttachment(attachment, sessionId) {
     if (!response.ok) throw new Error(result.error || `大文件上传失败（${offset}/${file.size}）。`);
     offset = Number(result.received);
     if (!Number.isFinite(offset) || offset <= 0) throw new Error('服务器返回了无效的上传偏移。');
-    if (typeof statusText !== 'undefined' && statusText) setStatusText(IexaI18n.t('msg.uploading', { name: attachment.name, percent: Math.floor(offset / file.size * 100) }));
+    if (!signal?.aborted && sessionId === visibleSessionId && typeof statusText !== 'undefined' && statusText) setStatusText(IexaI18n.t('msg.uploading', { name: attachment.name, percent: Math.floor(offset / file.size * 100) }));
   }
   const completeResponse = await fetch(API_BASE + '/api/uploads/complete', {
-    method: 'POST',
+    method: 'POST', signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ uploadId: init.uploadId }),
   });
@@ -2187,7 +2144,7 @@ async function prepareAttachmentsForChat(attachments, sessionId, opts) {
   const prepared = [];
   for (const attachment of (attachments || [])) {
     prepared.push(attachment.file && (forceUpload || attachment.file.size > MAX_ATTACH_BYTES)
-      ? await uploadLargeAttachment(attachment, sessionId)
+      ? await uploadLargeAttachment(attachment, sessionId, opts?.signal)
       : attachment);
   }
   return prepared;
@@ -2201,20 +2158,34 @@ function requireSessionModel() {
   return false;
 }
 
+// Local runs and mirrored streams use the same per-session token. In
+// particular, a parked turn's pending End request belongs to the old token.
+function beginChatTurn(runtime, controller = null) {
+  clearTimeout(runtime.stopRecoveryTimer);
+  runtime.stopRecoveryTimer = null;
+  runtime.turnStopPending = false;
+  runtime.isMirroredTurn = !controller;
+  runtime.turnController = controller;
+  runtime.preparingChat = !!controller;
+  runtime.pausedTurn = null;
+  runtime.interruptedTurn = null;
+  runtime.activeChatTurnToken = ++activeChatTurnToken;
+  return activeChatTurnToken;
+}
+
 async function runChatTurn(message, displayText, attachments, opts) {
   opts = opts || {};
   if (isProcessing || !requireSessionModel()) return;
   const sessionId = currentSessionId;
   const turnThinkingLevel = currentThinkingLevel;
   const expectedProfileId = sessionsCache.find(item => item.id === sessionId)?.modelBinding?.profileId;
-  const turnToken = ++activeChatTurnToken;
   // Measured from the send, so attachment uploads count toward the turn timer.
   const turnStartedAt = Date.now();
   const turnController = new AbortController();
   const turnRuntime = runtimeForSession(sessionId);
-  if (turnRuntime) turnRuntime.localSendAt = opts.continueTurn ? 0 : turnStartedAt;
+  const turnToken = beginChatTurn(turnRuntime, turnController);
+  turnRuntime.localSendAt = opts.continueTurn ? 0 : turnStartedAt;
   setProcessing(true);
-  if (turnRuntime) { turnRuntime.interruptedTurn = null; turnRuntime.pausedTurn = null; turnRuntime.turnController = turnController; }
   // 用户开口了：上一轮还在按 3-7 秒节奏吐的独白立刻收手。
   // 不这么做，旧的继续画、新的插进来，两条流交错成一团。
   if (turnRuntime) turnRuntime.naturalPacingEpoch = (Number(turnRuntime.naturalPacingEpoch) || 0) + 1;
@@ -2224,20 +2195,10 @@ async function runChatTurn(message, displayText, attachments, opts) {
   document.querySelectorAll('.error-message').forEach(function (el) { el.remove(); });
 
   try {
-    const preparedAttachments = await prepareAttachmentsForChat(attachments, sessionId);
+    const preparedAttachments = await prepareAttachmentsForChat(attachments, sessionId, { signal: turnController.signal });
     if (turnController.signal.aborted) return;
-    // Publish the latest buffer and selection before the backend assembles
-    // model context, including a send immediately after typing or selecting.
-    if (window.IexaIDE?.flushContext) await new Promise((resolve, reject) => {
-      const finish = error => { clearTimeout(timer); turnController.signal.removeEventListener('abort', aborted); error ? reject(error) : resolve(); };
-      const aborted = () => finish(new Error('已停止'));
-      const timer = setTimeout(() => finish(new Error('IDE 上下文同步超时，请重试发送。')), 1500);
-      turnController.signal.addEventListener('abort', aborted, { once: true });
-      if (turnController.signal.aborted) { aborted(); return; }
-      Promise.resolve().then(() => window.IexaIDE.flushContext()).then(() => finish(), finish);
-    });
-    if (turnController.signal.aborted) return;
-    if (typeof statusText !== 'undefined' && statusText) setStatusText(IexaI18n.t('msg.processing'));
+    turnRuntime.preparingChat = false;
+    if (sessionId === visibleSessionId && typeof statusText !== 'undefined' && statusText) setStatusText(IexaI18n.t('msg.processing'));
     const response = await fetch(API_BASE + '/api/chat', {
       method: 'POST',
       signal: turnController.signal,
@@ -2373,6 +2334,7 @@ async function runChatTurn(message, displayText, attachments, opts) {
       hideWaitingIndicator();
       finishTaskSummary();
       finalizeAssistantMessage(currentAssistantMsg);
+      window.IexaPlanDock?.finish(sessionId);
       setProcessing(false);
       scheduleQueueDrain();
       snapshotActiveSessionRuntime();
@@ -2632,7 +2594,8 @@ function handleDone(stopReason, turnToken, generationMs, generationRateVersion, 
   window.IexaPermissionDialog.closeSession?.(currentSessionId);
   const followLatest = shouldFollowLatestMessage();
   const preserveScrollTop = visibleChatMessages.scrollTop;
-  const preserveScroll = !followLatest;
+  const finishedId = currentSessionId;
+  const preserveScroll = !followLatest && finishedId === visibleSessionId;
   // setProcessing(false) can immediately drain a pending metadata sync. Mark
   // this completed stream as authoritative before that sync gets scheduled.
   protectLiveTurnDom();
@@ -2650,6 +2613,7 @@ function handleDone(stopReason, turnToken, generationMs, generationRateVersion, 
 
   if (currentAssistantMsg) {
     finalizeAssistantMessage(currentAssistantMsg);
+    window.IexaTurnSummary?.outcome?.(currentAssistantMsg, stopReason);
     // Repaint with the streaming rate now that the provider time is final.
     if (Number(generationRateVersion) === 2 && Number(generationMs) > 0) {
       currentAssistantMsg.dataset.generationMs = String(generationMs);
@@ -2682,6 +2646,7 @@ function handleDone(stopReason, turnToken, generationMs, generationRateVersion, 
     // terminal event. Keep that intent; do not restore the pre-batch scrollTop.
     scrollToBottom(false, true);
   } else if (preserveScroll) requestAnimationFrame(() => {
+    if (finishedId !== visibleSessionId) return;
     visibleChatMessages.scrollTop = preserveScrollTop;
     isNearChatBottom = isChatNearBottom();
     updateScrollToBottomButton();
@@ -2697,6 +2662,7 @@ function handleDone(stopReason, turnToken, generationMs, generationRateVersion, 
 
 /** The banner belongs to the live turn, not to the input box. */
 function syncPausedBanner() {
+  if (currentSessionId !== visibleSessionId) return;
   const banner = document.getElementById('pausedBanner');
   if (!banner) return;
   const runtime = currentSessionId ? runtimeForSession(currentSessionId) : null;
@@ -2769,6 +2735,7 @@ function handlePaused(turnToken) {
     finalizeAssistantMessage(currentAssistantMsg);
   }
   runtime.pausedTurn = { toolCalls };
+  window.IexaPlanDock?.finish(currentSessionId);
   setProcessing(false);
   syncPausedBanner();
   snapshotActiveSessionRuntime();
@@ -2815,26 +2782,31 @@ async function resumeProcessing() {
 function handleCancelled(turnToken) {
   if (turnToken != null && turnToken !== activeChatTurnToken) return;
   if (!markChatTurnSettled(turnToken)) return;
-  hidePausedBanner();
-  runtimeForSession(currentSessionId).pausePending = false;
-  clearSteerNotes();
-  window.IexaPermissionDialog.closeSession?.(currentSessionId);
-  window.IexaQuestionCard?.disableForSession?.(currentSessionId, 'cancelled');
-  const followLatest = shouldFollowLatestMessage();
+  const sessionId = currentSessionId;
+  const visible = sessionId === visibleSessionId;
+  const followLatest = visible && shouldFollowLatestMessage();
   const preserveScrollTop = visibleChatMessages.scrollTop;
-  const preserveScroll = !followLatest;
-  protectLiveTurnDom();
-  runtimeForSession(currentSessionId).turnStopPending = false;
-  finishActiveThinkingBlock();
-  hideWaitingIndicator();
-  finishTaskSummary();
-  finalizeAssistantMessage(currentAssistantMsg);
-  // A cancelled run leaves no live progress behind.
-  window.IexaPlanDock?.finish(currentSessionId);
-  clearContextBusy();
-  setProcessing(false);
-  currentAssistantMsg = null;
-  currentToolBlocks = {};
+  protectLiveTurnDom(sessionId);
+  try {
+    if (visible) hidePausedBanner();
+    clearSteerNotes();
+    window.IexaPermissionDialog?.closeSession?.(sessionId);
+    window.IexaQuestionCard?.disableForSession?.(sessionId, 'cancelled');
+    finishActiveThinkingBlock();
+    hideWaitingIndicator();
+    finishTaskSummary();
+    finalizeAssistantMessage(currentAssistantMsg);
+    window.IexaPlanDock?.finish(sessionId);
+    clearContextBusy();
+  } catch (error) {
+    console.warn('[Chat] Failed to render cancelled turn', error);
+  } finally {
+    // The server has settled. A broken tool card must not keep Stop on screen.
+    currentAssistantMsg = null;
+    currentToolBlocks = {};
+    setProcessing(false);
+    if (!suppressQueueDrain) scheduleQueueDrain(sessionId);
+  }
 
   const cancelNote = document.createElement('div');
   cancelNote.className = 'error-message';
@@ -2842,14 +2814,12 @@ function handleCancelled(turnToken) {
   chatMessages.appendChild(cancelNote);
   if (followLatest) {
     scrollToBottom(false, true);
-  } else if (preserveScroll) requestAnimationFrame(() => {
+  } else if (visible) requestAnimationFrame(() => {
+    if (visibleSessionId !== sessionId) return;
     visibleChatMessages.scrollTop = preserveScrollTop;
     isNearChatBottom = isChatNearBottom();
     updateScrollToBottomButton();
   });
-
-  // iOS resumeQueueAfterCancel: stop current turn, then continue queued inserts
-  if (!suppressQueueDrain) scheduleQueueDrain();
 }
 
 function clearContextBusy() {
@@ -2869,6 +2839,8 @@ function markChatTurnSettled(turnToken = activeChatTurnToken) {
   const runtime = runtimeForSession(currentSessionId);
   if (runtime.finishedChatTurnToken === turnToken) return false;
   runtime.finishedChatTurnToken = turnToken;
+  runtime.preparingChat = false;
+  runtime.isMirroredTurn = false;
   runtime.turnStopPending = false;
   runtime.pausePending = false;
   clearTimeout(runtime.stopRecoveryTimer);
@@ -2882,28 +2854,39 @@ function markChatTurnSettled(turnToken = activeChatTurnToken) {
  * Only an authoritative non-running state can unlock the next turn. */
 function recoverStoppedChatTurn(sessionId, turnToken) {
   const runtime = runtimeForSession(sessionId);
-  clearTimeout(runtime.stopRecoveryTimer);
   if (!runtime.turnStopPending || runtime.activeChatTurnToken !== turnToken) return;
-  const deadline = runtime.stopRecoveryDeadline || (runtime.stopRecoveryDeadline = Date.now() + 6000);
-  runtime.stopRecoveryTimer = setTimeout(async () => {
-    if (!runtime.turnStopPending || runtime.activeChatTurnToken !== turnToken) return;
-    try {
-      const response = await fetch(API_BASE + '/api/agent/state?sessionId=' + encodeURIComponent(sessionId), { signal: AbortSignal.timeout(1500) });
-      const state = response.ok ? await response.json() : null;
-      if (!runtime.turnStopPending || runtime.activeChatTurnToken !== turnToken) return;
-      if (state?.running === false) {
-        withSessionRuntime(sessionId, () => { handleCancelled(turnToken); snapshotActiveSessionRuntime(); });
-        return;
-      }
-    } catch { /* the bounded retry below retains the real run state */ }
-    if (!runtime.turnStopPending || runtime.activeChatTurnToken !== turnToken) return;
+  clearTimeout(runtime.stopRecoveryTimer);
+  const deadline = runtime.stopRecoveryDeadline;
+  // An in-flight state query can outlive a retry on the very same turn.
+  const pending = () => runtime.turnStopPending && runtime.activeChatTurnToken === turnToken
+    && runtime.stopRecoveryTimer === timer && runtime.stopRecoveryDeadline === deadline;
+  const timer = setTimeout(async () => {
+    if (!pending()) return;
+    let state;
+    const remaining = deadline - Date.now();
+    if (remaining > 0) {
+      try {
+        const response = await fetch(API_BASE + '/api/agent/state?sessionId=' + encodeURIComponent(sessionId), {
+          signal: AbortSignal.timeout(Math.min(1500, remaining)), cache: 'no-store',
+        });
+        if (response.ok) state = await response.json();
+      } catch { /* retry until the deadline */ }
+    }
+    if (!pending()) return;
+    runtime.stopRecoveryTimer = null;
+    if (state?.running === false) {
+      withSessionRuntime(sessionId, () => { handleCancelled(turnToken); snapshotActiveSessionRuntime(); });
+      return;
+    }
     if (Date.now() < deadline) { recoverStoppedChatTurn(sessionId, turnToken); return; }
     runtime.turnStopPending = false;
-    withSessionRuntime(sessionId, () => {
-      if (sessionId === visibleSessionId) { stopBtn.disabled = false; stopBtn.removeAttribute('aria-busy'); setStatusText('停止尚未确认，请再次点击停止重试'); }
-      snapshotActiveSessionRuntime();
-    });
-  }, 200);
+    if (sessionId === visibleSessionId) {
+      stopBtn.disabled = false;
+      stopBtn.removeAttribute('aria-busy');
+      setStatusText('停止尚未确认，请再次点击停止重试');
+    }
+  }, Math.max(0, Math.min(200, deadline - Date.now())));
+  runtime.stopRecoveryTimer = timer;
 }
 
 async function stopProcessing(options) {
@@ -2914,36 +2897,56 @@ async function stopProcessing(options) {
   const runtime = runtimeForSession(sessionId), turnToken = activeChatTurnToken;
   if (runtime.turnStopPending) return;
   protectLiveTurnDom(sessionId);
-  flushStreamUpdates(sessionId);
+  // Until /api/chat is dispatched, only this client can cancel the turn.
+  // Settling aborts uploads and prevents a later POST after Stop.
+  if (runtime.preparingChat) {
+    handleCancelled(turnToken);
+    snapshotActiveSessionRuntime();
+    return;
+  }
   const parked = !!(runtime.pausedTurn || runtime.interruptedTurn);
+  snapshotActiveSessionRuntime();
   runtime.turnStopPending = true; runtime.pausePending = false;
   runtime.stopRecoveryDeadline = Date.now() + 6000;
-  hideWaitingIndicator();
   if (sessionId === visibleSessionId) { stopBtn.disabled = true; stopBtn.setAttribute('aria-busy', 'true'); setStatusText('正在停止…'); }
+  // Stop must reach the server even if rendering the last chunk fails.
+  try { flushStreamUpdates(sessionId); hideWaitingIndicator(); }
+  catch (error) { console.warn('[Chat] Failed to flush before Stop', error); }
+  let acknowledgement;
   try {
     const response = await fetch(API_BASE + '/api/cancel?sessionId=' + encodeURIComponent(sessionId), { method: 'POST', signal: AbortSignal.timeout(3000) });
     if (!response.ok) throw new Error('停止请求失败，请重试。');
-    const acknowledgement = await response.json().catch(() => ({}));
-    if (!runtime.turnStopPending || runtime.activeChatTurnToken !== turnToken) return;
-    if (parked || acknowledgement.settled === true) {
-      withSessionRuntime(sessionId, () => {
-        runtime.pausedTurn = null; runtime.interruptedTurn = null;
-        if (parked) {
-          runtime.turnStopPending = false; runtime.pausePending = false;
-          setProcessing(false); syncPausedBanner();
-        } else handleCancelled(turnToken);
-        snapshotActiveSessionRuntime();
-      });
-    } else recoverStoppedChatTurn(sessionId, turnToken);
+    acknowledgement = await response.json().catch(() => ({}));
   } catch (e) {
-    if (runtime.activeChatTurnToken !== turnToken || runtime.finishedChatTurnToken === turnToken) return;
-    runtime.turnStopPending = false; runtime.pausePending = false;
+    // A parked turn is already marked finished. Its End request still needs
+    // to release the button on failure, unless a newer turn has taken over.
+    if (!runtime.turnStopPending || runtime.activeChatTurnToken !== turnToken) return;
+    runtime.turnStopPending = false;
     withSessionRuntime(sessionId, () => {
-      if (sessionId === visibleSessionId) { stopBtn.disabled = false; stopBtn.removeAttribute('aria-busy'); setStatusText('停止请求失败，请再次点击停止重试'); }
-      addError(e.name === 'TimeoutError' ? '停止请求超时，请重试。' : e.message || '停止请求失败，请重试。');
+      if (sessionId === visibleSessionId) {
+        stopBtn.disabled = false;
+        stopBtn.removeAttribute('aria-busy');
+        setStatusText(options?.handoff ? IexaI18n.t('msg.steerQueued') : '停止请求失败，请再次点击停止重试');
+      }
+      if (!options?.handoff) addError(e.name === 'TimeoutError' ? '停止请求超时，请重试。' : e.message || '停止请求失败，请重试。');
       snapshotActiveSessionRuntime();
     });
+    return;
   }
+  if (!runtime.turnStopPending || runtime.activeChatTurnToken !== turnToken) return;
+  if (!parked && acknowledgement?.settled !== true) {
+    recoverStoppedChatTurn(sessionId, turnToken);
+    return;
+  }
+  withSessionRuntime(sessionId, () => {
+    if (parked) {
+      runtime.pausedTurn = null; runtime.interruptedTurn = null;
+      runtime.turnStopPending = false;
+      setProcessing(false);
+      if (sessionId === visibleSessionId) syncPausedBanner();
+    } else handleCancelled(turnToken);
+    snapshotActiveSessionRuntime();
+  });
 }
 
 // =============================================================================
@@ -3005,13 +3008,26 @@ async function loadSystemInfo() {
 // =============================================================================
 
 const ACCENT_PRESETS = [
-  { id: 'amber', label: '琥珀', color: '#c4841d' },
-  { id: 'violet', label: '天蓝', color: '#60a5fa' },
-  { id: 'blue', label: '深蓝', color: '#2563eb' },
-  { id: 'green', label: '绿', color: '#16a34a' },
-  { id: 'rose', label: '玫红', color: '#e11d48' },
-  { id: 'mono', label: '灰色', color: '#4b4646' },
+  { id: 'rose', label: '粉色', color: '#fe90b6' },
+  { id: 'orange', label: '橙色', color: '#ff9845' },
+  { id: 'yellow', label: '黄色', color: '#f6c945' },
+  { id: 'green', label: '绿色', color: '#16a34a' },
+  { id: 'cyan', label: '青色', color: '#21c9c3' },
+  { id: 'blue', label: '蓝色', color: '#2563eb' },
+  { id: 'purple', label: '紫色', color: '#ab83fa' },
 ];
+// Retain the three original ids; the remaining presets persist their hex value.
+const NAMED_ACCENTS = ['rose', 'blue', 'green'];
+const LEGACY_ACCENT_HEX = { amber: '#ff9845', violet: '#ab83fa', mono: '#85858d', opencode: '#ff9845' };
+
+// Keep the same colour and foreground rules on click, reload and mode changes.
+function resolveAccentChoice(value) {
+  const raw = String(value || '').trim().toLowerCase();
+  const choice = Object.hasOwn(LEGACY_ACCENT_HEX, raw) ? LEGACY_ACCENT_HEX[raw] : raw;
+  const preset = ACCENT_PRESETS.find(item => item.id === choice || item.color === choice);
+  if (preset) return NAMED_ACCENTS.includes(preset.id) ? preset.id : preset.color;
+  return /^#[0-9a-f]{6}$/.test(choice) ? choice : ACCENT_PRESETS[0].id;
+}
 let appearanceSaveTimer = null;
 /** True while the server value is being hydrated; stops a load from re-saving. */
 let appearanceHydrating = false;
@@ -3050,15 +3066,14 @@ function syncNoticeControls() {
 function currentAppearance() {
   return {
     ...currentNoticeAppearance(),
-    ...(window.IexaUiScale?.current() || {fontScale:100,iconScale:100}),
-    ...(window.IexaSkins?.snapshot() || {}),
+    scaleVersion: 2,
+    ...(window.IexaUiScale?.current() || {fontScale:125,iconScale:100}),
     theme: getThemePreference(),
     motion: getMotionMode(),
     accent: getAccent(),
     collapseConsecutiveTools: consecutiveToolFoldEnabled(),
     locale: IexaI18n.getLocale(),
-    sidebarWidth: panelWidthValue('sidebar', '--sidebar-width', 240),
-    filesPanelWidth: panelWidthValue('filesPanel', '--files-panel-width', 300),
+    sidebarWidth: panelWidthValue('sidebar', '--sidebar-width', 315),
   };
 }
 
@@ -3080,7 +3095,7 @@ function scheduleAppearanceSave() {
       await fetch(`${API_BASE}/api/appearance`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(snapshot),
       });
-      try { localStorage.setItem('iexa-skin', JSON.stringify(window.IexaSkins?.snapshot() || {})); } catch { /* quota */ }
+      try { localStorage.removeItem('iexa-skin'); } catch { /* */ }
       window.IexaAppearanceView?.flashSaved?.();
     } catch { /* localStorage remains the browser fallback */ }
   }, 180);
@@ -3094,31 +3109,27 @@ async function loadAppearanceSettings() {
     if (!response.ok) throw new Error(value.error || '读取外观设置失败');
     const preference = THEME_PREFERENCES.includes(value.theme) ? value.theme : 'dark';
     const mode = resolveTheme(preference);
-    const accent = ACCENT_PRESETS.some((item) => item.id === value.accent) ? value.accent : 'violet';
+    const accent = resolveAccentChoice(value.accent);
     document.documentElement.setAttribute('data-theme-mode', preference);
     document.documentElement.setAttribute('data-theme', mode);
     applyMotionMode(value.motion);
-    window.IexaUiScale?.apply(value);
-    document.documentElement.setAttribute('data-accent', accent);
-    // The skin paints over theme and accent; load it before the first sync so
-    // the page never shows the default palette for a frame.
-    window.IexaSkins?.load({ skinPreset: value.skinPreset, customSkin: value.customSkin });
+    window.IexaUiScale?.restore(value);
+    applyAccent(accent, mode);
     applyNoticeAppearance(value);
     applyConsecutiveToolFoldSetting(value.collapseConsecutiveTools === true);
+    const sidebarWidth = Math.max(315, Math.min(420, Number(value.sidebarWidth) || 315));
     if (window.IexaPanelWidths) {
       // The panel module owns these properties once it has run. Writing them on
       // :root as well would invalidate the computed style of every node in a
       // long transcript, and a late resolution could land in the middle of a
       // resize drag.
-      window.IexaPanelWidths.set(value.sidebarWidth || 240, value.filesPanelWidth || 300);
+      window.IexaPanelWidths.set(sidebarWidth);
     } else {
       // First paint before the panel module exists: seed the inherited fallback
       // it reads on startup.
-      document.documentElement.style.setProperty('--sidebar-width', `${value.sidebarWidth || 240}px`);
-      document.documentElement.style.setProperty('--files-panel-width', `${value.filesPanelWidth || 300}px`);
+      document.documentElement.style.setProperty('--sidebar-width', `${sidebarWidth}px`);
     }
-    try { localStorage.setItem('iexa-theme', preference); localStorage.setItem('iexa-accent', accent); } catch { /* */ }
-    try { localStorage.setItem('iexa-skin', JSON.stringify(window.IexaSkins?.snapshot() || {})); } catch { /* quota */ }
+    try { localStorage.setItem('iexa-theme', preference); localStorage.setItem('iexa-accent', accent); localStorage.removeItem('iexa-skin'); } catch { /* */ }
     applyHighlightTheme(mode);
     syncThemeUI();
     window.IexaAppearanceView?.sync?.();
@@ -3200,9 +3211,13 @@ function getThemeMode() {
 }
 
 function getAccent() {
-  let a = document.documentElement.getAttribute('data-accent') || 'rose';
-  if (a === 'opencode') a = 'amber';
-  return a;
+  const root = document.documentElement;
+  const selected = root.getAttribute('data-accent') || 'rose';
+  if (selected !== 'custom') return resolveAccentChoice(selected);
+  const colour = root.style.getPropertyValue('--accent').trim();
+  if (colour) return resolveAccentChoice(colour);
+  try { return resolveAccentChoice(localStorage.getItem('iexa-accent')); }
+  catch { return ACCENT_PRESETS[0].id; }
 }
 
 /**
@@ -3217,9 +3232,8 @@ function applyThemePreference(preference, save = true) {
   const mode = resolveTheme(choice);
   document.documentElement.setAttribute('data-theme-mode', choice);
   document.documentElement.setAttribute('data-theme', mode);
-  // A skin has a light and a dark palette; repaint before the next frame.
-  window.IexaSkins?.apply();
   try { localStorage.setItem('iexa-theme', choice); } catch { /* */ }
+  applyAccent(getAccent(), mode);
   applyHighlightTheme(mode);
   syncThemeUI();
   window.IexaAppearanceView?.sync?.();
@@ -3237,11 +3251,22 @@ function applyHighlightTheme(mode) {
   if (dark) dark.disabled = mode !== 'dark';
 }
 
-function setAccent(id) {
-  const found = ACCENT_PRESETS.find((a) => a.id === id);
-  const accent = found ? found.id : 'violet';
-  document.documentElement.setAttribute('data-accent', accent);
+function applyAccent(value, mode = getThemeMode()) {
+  const root = document.documentElement;
+  const accent = resolveAccentChoice(value);
+  const custom = accent.startsWith('#');
+  root.setAttribute('data-accent', custom ? 'custom' : accent);
+  root.style.setProperty('--accent', custom ? accent : '');
+  root.style.setProperty('--accent-hover', custom
+    ? `color-mix(in srgb, ${accent} 82%, ${mode === 'dark' ? '#ffffff' : '#000000'})` : '');
+  root.style.setProperty('--accent-light', custom
+    ? `color-mix(in srgb, ${accent} ${mode === 'dark' ? '18%' : '14%'}, transparent)` : '');
   try { localStorage.setItem('iexa-accent', accent); } catch { /* */ }
+  return accent;
+}
+
+function setAccent(value) {
+  applyAccent(value);
   syncThemeUI();
   scheduleAppearanceSave();
 }
@@ -3249,14 +3274,22 @@ function setAccent(id) {
 function renderAccentDots() {
   const box = document.getElementById('accentPicker');
   if (!box) return;
-  box.innerHTML = ACCENT_PRESETS.map((a) => `
-    <button type="button" class="accent-dot${getAccent() === a.id ? ' active' : ''}"
-      data-accent="${a.id}" title="${a.label}"
-      style="--dot-color:${a.color}; background:${a.color};"></button>
-  `).join('');
-  box.querySelectorAll('.accent-dot').forEach((btn) => {
+  const accent = getAccent();
+  const value = ACCENT_PRESETS.find(item => item.id === accent)?.color || accent;
+  box.innerHTML = ACCENT_PRESETS.map(item => {
+    const shade = item.color;
+    const active = value === shade;
+    return `<button type="button" class="accent-dot${active ? ' active' : ''}"
+      data-accent="${item.id}" title="${item.label}" aria-label="${item.label}" aria-pressed="${active}"
+      style="--dot-color:${shade}; background:${shade};"></button>`;
+  }).join('');
+  box.querySelectorAll('.accent-dot').forEach(btn => {
     btn.addEventListener('click', () => setAccent(btn.dataset.accent));
   });
+  const color = document.getElementById('skinAccent');
+  const text = document.getElementById('skinAccentHex');
+  if (color && color.value.toLowerCase() !== value) color.value = value;
+  if (text && text.value.toLowerCase() !== value) text.value = value;
 }
 
 // Windows switching to dark while the app is open is invisible unless the app
@@ -3279,6 +3312,7 @@ function syncThemeUI() {
     button.setAttribute('aria-pressed', String(active));
   });
   syncMotionHint();
+  syncThemeHint();
   const collapseTools = document.getElementById('collapseToolsToggle');
   if (collapseTools) {
     collapseTools.checked = consecutiveToolFoldEnabled();
@@ -3294,7 +3328,7 @@ function syncThemeUI() {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-pressed', String(active));
   });
-  syncThemeHint();
+  window.IexaAppearanceView?.sync?.();
   renderAccentDots();
 }
 
@@ -3302,15 +3336,30 @@ function initTheme() {
   const setUiScale = (change) => {
     if (!window.IexaUiScale) return;
     window.IexaUiScale.apply({...window.IexaUiScale.current(),...change});
-    window.IexaUiScale.sync();scheduleAppearanceSave();
+    window.IexaUiScale.sync();
+    window.IexaAppearanceView?.sync?.();
+    scheduleAppearanceSave();
   };
-  document.getElementById('uiFontScale')?.addEventListener('input', event => setUiScale({fontScale:Number(event.target.value)}));
+  document.getElementById('uiFontScale')?.addEventListener('input', event => {
+    setUiScale({fontScale: window.IexaUiScale?.fontScaleFromPercent(event.target.value)});
+  });
   document.getElementById('uiIconScale')?.addEventListener('input', event => setUiScale({iconScale:Number(event.target.value)}));
-  document.getElementById('uiScaleReset')?.addEventListener('click', () => setUiScale({fontScale:100,iconScale:100}));
+  document.getElementById('uiScaleReset')?.addEventListener('click', () => setUiScale(window.IexaUiScale.defaults));
   document.querySelectorAll('#motionSeg [data-motion-set]').forEach((button) => {
     button.addEventListener('click', () => setMotionMode(button.dataset.motionSet));
   });
   syncNoticeControls();
+  const colorInput = document.getElementById('skinAccent');
+  const hexInput = document.getElementById('skinAccentHex');
+  const commitCustomAccent = input => {
+    const value = String(input?.value || '').trim();
+    if (/^#[0-9a-f]{6}$/i.test(value)) setAccent(value);
+  };
+  colorInput?.addEventListener('input', () => commitCustomAccent(colorInput));
+  hexInput?.addEventListener('input', () => commitCustomAccent(hexInput));
+  hexInput?.addEventListener('change', () => {
+    if (!/^#[0-9a-f]{6}$/i.test(hexInput.value.trim())) renderAccentDots();
+  });
   document.getElementById('noticeEnabledToggle')?.addEventListener('change', event => {
     applyNoticeAppearance({ ...currentNoticeAppearance(), noticeEnabled: event.target.checked });
     scheduleAppearanceSave();
@@ -3335,35 +3384,24 @@ function initTheme() {
   else colorSchemeQuery?.addListener?.(followSystemTheme);
   document.getElementById('collapseToolsToggle')?.addEventListener('change', (event) => setConsecutiveToolFold(event.target.checked));
 
-  // Skins own their own controls; the page module keeps them in sync with the
-  // engine, while persistence stays here with the rest of the appearance state.
   window.IexaAppearanceView?.init?.();
-  window.IexaSkins?.onChange(() => {
-    if (appearanceHydrating) return;
-    window.IexaAppearanceView?.sync?.();
-    scheduleAppearanceSave();
-  });
   document.getElementById('appearanceResetAll')?.addEventListener('click', () => {
-    appearanceHydrating = true;
-    window.IexaSkins?.restoreDefault();
-    appearanceHydrating = false;
-    setUiScale({fontScale:100,iconScale:100});
+    setUiScale(window.IexaUiScale.defaults);
     applyNoticeAppearance({ noticeEnabled: true, noticeTheme: 'auto' });
     setMotionMode('system');
-    setAccent('violet');
+    setAccent('rose');
     window.IexaAppearanceView?.sync?.();
     scheduleAppearanceSave();
   });
 
-  let accent = getAccent();
-  if (accent === 'opencode') accent = 'violet';
+  const accent = getAccent();
   // InitialAppearance resolves both attributes before first paint. A host page
   // that skipped it (a bare embed, a test fixture) gets the same treatment here.
   if (!document.documentElement.getAttribute('data-theme-mode')) {
     document.documentElement.setAttribute('data-theme-mode', getThemeMode());
   }
   if (!document.documentElement.getAttribute('data-theme')) applyThemePreference(getThemePreference(), false);
-  document.documentElement.setAttribute('data-accent', accent);
+  applyAccent(accent, getThemeMode());
   applyHighlightTheme(getThemeMode());
 
   document.querySelectorAll('#themeSeg [data-theme-set]').forEach((btn) => {
@@ -3445,7 +3483,6 @@ async function init() {
     if (appBootRetry) { appBootRetry = false; return init(); }
     return;
   }
-  appBootState = 'done';
   appBootRetry = false;
   initTheme();
   void initAutostartToggle();
@@ -3468,7 +3505,6 @@ async function init() {
   // helper went with the split scrollers, and its scrollIntoView was what yanked
   // the list back to the top on every nav click.
   initMobileDrawers();
-  initChatFocusMode();
   window.IexaPanelVisibility?.init();
   document.getElementById('archiveManagerBtn')?.addEventListener('click', showArchiveManager);
 document.getElementById('checkpointBtn')?.addEventListener('click', (event) => {
@@ -3592,6 +3628,8 @@ initCommandPalette();
 // ---- UI locale ----
 IexaI18n.init();
 IexaI18n.apply(document);
+syncThemeHint();
+IexaI18n.onLocaleChange(syncThemeHint);
 const localeSelect = document.getElementById('localeSelect');
 if (localeSelect) {
   localeSelect.value = IexaI18n.getLocale();
@@ -3610,7 +3648,6 @@ if (localeSelect) {
   initMobileBridge();
   initTextContextMenu();
   initFilesPanel();
-  initHeroWorkspace();
   initUsageInsights();
   await loadProjectState();
   initTerminalPanel();
@@ -3622,12 +3659,21 @@ if (localeSelect) {
   await loadSoul();
   await loadSystemInfo();
   await refreshModelSelector();
-  await loadSessionList();
-  if (currentSessionId === visibleSessionId) {
-    scrollHistoryToLatest(currentSessionId);
-    window.setTimeout(() => scrollHistoryToLatest(currentSessionId), 350);
+  // Subscribe before fetching the first history snapshot. Hold stream events
+  // until its cursor is installed, including frames arriving during layout.
+  // Keep only view preferences in this tab, never a second copy of messages.
+  window.addEventListener('beforeunload', rememberRunningView);
+  const subscription = startConversationSync();
+  const initialHistory = subscription.then(() => loadSessionList());
+  conversationEventQueue = initialHistory;
+  await initialHistory;
+  if (currentSessionId === visibleSessionId && !sessionRuntimes.get(currentSessionId)?.isProcessing) {
+    const initialId = currentSessionId;
+    scrollHistoryToLatest(initialId);
+    window.setTimeout(() => {
+      if (!sessionRuntimes.get(initialId)?.isProcessing) scrollHistoryToLatest(initialId);
+    }, 350);
   }
-  startConversationSync();
   syncSubAgentView();
   initGoalBanner();
   void refreshGoalBanner();
@@ -3649,6 +3695,8 @@ if (localeSelect) {
       scrollToBottom();
     }, 400);
   }
+  appBootState = 'done';
+  if (appBootRetry) { appBootRetry = false; return init(); }
 }
 
 init();

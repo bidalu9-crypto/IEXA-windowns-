@@ -1,0 +1,66 @@
+/* Replayed messages mount as a single transcript. Only newly delivered
+   content gets the one-shot animation in ChatPresentation. */
+.workbench-shell .chat-messages > .message { animation: none; }
+.workbench-shell .message-content .stream-reveal {
+  animation-duration: 265ms;
+  animation-timing-function: var(--motion-ease);
+}
+/* A temporary scroll bar would rewrap the last word as each line opens. */
+.workbench-shell .thinking-content[data-auto-scroll-bound] {
+  scrollbar-gutter: stable;
+}
+.workbench-shell .thinking-content.is-growing {
+  overflow: hidden;
+}
+/* Keep each new phrase inline so wrapping and the scroll height stay stable. */
+.workbench-shell .thinking-content > .stream-reveal {
+  animation: iexa-thinking-fade 360ms cubic-bezier(.32,.08,.24,1) both;
+}
+.workbench-shell .thinking-block:not([open]) > .thinking-content > .stream-reveal {
+  animation: none;
+}
+@keyframes iexa-thinking-fade {
+  from { opacity: .04; }
+  to { opacity: 1; }
+}
+.workbench-shell .user-message-text {
+  display: block;
+  overflow: clip;
+}
+.workbench-shell .message-fold-toggle {
+  transition: color var(--motion-fast) ease, translate var(--motion-fast) var(--motion-ease);
+}
+.workbench-shell .message-fold-toggle:hover {
+  color: var(--text-primary);
+  text-decoration: none;
+  translate: 2px;
+}
+.workbench-shell .thinking-chevron { transition-duration: 320ms; transition-timing-function: var(--motion-ease); }
+/* Keep the native summary/keyboard interaction. Browsers without intrinsic
+   size interpolation still open and close the details immediately. */
+@supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+  .workbench-shell .thinking-block::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    block-size: 0;
+    opacity: 0;
+    transition: block-size var(--motion-enter) var(--motion-ease),
+                opacity var(--motion-fast) ease,
+                content-visibility var(--motion-enter) allow-discrete;
+  }
+  .workbench-shell .thinking-block[open]::details-content { block-size: auto; opacity: 1; }
+}
+.workbench-shell .scroll-to-bottom-btn {
+  transition: transform var(--motion-fast) var(--motion-ease), color var(--motion-fast) ease,
+              border-color var(--motion-fast) ease;
+  animation: iexa-return-button var(--motion-enter) var(--motion-ease);
+}
+.workbench-shell .scroll-to-bottom-btn:active { transform: scale(.93); }
+@keyframes iexa-return-button {
+  from { opacity: 0; translate: 0 5px; }
+  to { opacity: 1; translate: 0 0; }
+}
+html[data-motion="reduced"] .workbench-shell .thinking-block::details-content { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .workbench-shell .thinking-block::details-content { transition: none; }
+}

@@ -19,11 +19,11 @@
 <link rel="stylesheet" href="styles/bots.css">
 <link rel="stylesheet" href="styles/refinements.css">
 <link rel="stylesheet" href="styles/studio.css">
+<link rel="stylesheet" href="vendor/xterm.css">
 <link rel="stylesheet" href="workbench.css">
 <link rel="stylesheet" href="vendor/github.min.css" id="hljs-theme-light">
 <link rel="stylesheet" href="vendor/github-dark.min.css" id="hljs-theme-dark" disabled>
 <script src="services/UiScale.js"></script>
-<script src="services/SkinEngine.js"></script>
 <script src="services/InitialAppearance.js"></script>
 <script src="services/LabelGlow.js"></script>
 <link rel="stylesheet" href="components/NoticeCard.css">
@@ -34,14 +34,11 @@
 <link rel="stylesheet" href="components/SettingsPage.css">
 <link rel="stylesheet" href="components/Screenshot.css">
 <link rel="stylesheet" href="components/Pet.css">
-<link rel="stylesheet" href="components/HeroWorkspace.css">
 <link rel="stylesheet" href="components/UsageInsights.css">
 <link rel="stylesheet" href="components/Chart.css">
 <link rel="stylesheet" href="components/DataCard.css">
 <link rel="stylesheet" href="components/DocumentEditor.css">
-<link rel="stylesheet" href="components/IDEWorkspace.css">
-<link rel="stylesheet" href="components/IDEChanges.css">
-<link rel="stylesheet" href="components/IDEFileIcons.css">
+<link rel="stylesheet" href="components/WorkspaceDialogs.css">
 <link rel="stylesheet" href="components/ContextCompaction.css">
 <link rel="stylesheet" href="components/TranscriptNotice.css">
 <link rel="stylesheet" href="components/ChatWatermark.css">
@@ -50,6 +47,11 @@
 <link rel="stylesheet" href="components/Emphasis.css">
 <!-- Optional Liquid Glass layer. Inert until <html data-glass="on">. -->
 <link rel="stylesheet" href="styles/glass.css">
+<link rel="stylesheet" href="styles/interaction.css">
+<link rel="stylesheet" href="styles/sidebar.css">
+<link rel="stylesheet" href="styles/message-motion.css">
+<link rel="stylesheet" href="styles/tool-motion.css">
+<link rel="stylesheet" href="styles/progress-motion.css">
 <style>
 .prompt-settings-panel { margin-top: 20px; }
 .prompt-settings-panel summary { cursor: pointer; font-weight: 600; padding: 10px 0; }
@@ -65,7 +67,7 @@
 <svg class="ui-icon-sprite" aria-hidden="true" focusable="false">
   <defs>
     <symbol id="ui-bot-team" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3.5 20v-2.5A5.5 5.5 0 0 1 9 12h1a5.5 5.5 0 0 1 5.5 5.5V20M16 5.3a3 3 0 0 1 0 5.8M18 13.5a5 5 0 0 1 3 4.6V20"/></g></symbol>
-    <symbol id="ui-ide-spark" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.3 6.7L21 12l-6.7 2.3L12 21l-2.3-6.7L3 12l6.7-2.3L12 3ZM20 2v4M18 4h4"/></g></symbol>
+    <symbol id="ui-eject" viewBox="0 0 24 24"><path d="M4 14 12 5l8 9H4Zm0 5h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></symbol>
     <symbol id="ui-plus" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M228,128a12,12,0,0,1-12,12H140v76a12,12,0,0,1-24,0V140H40a12,12,0,0,1,0-24h76V40a12,12,0,0,1,24,0v76h76A12,12,0,0,1,228,128Z"/></symbol>
     <symbol id="ui-close" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M208.49,191.51a12,12,0,0,1-17,17L128,145,64.49,208.49a12,12,0,0,1-17-17L111,128,47.51,64.49a12,12,0,0,1,17-17L128,111l63.51-63.52a12,12,0,0,1,17,17L145,128Z"/></symbol>
     <symbol id="ui-chevron-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
@@ -79,11 +81,10 @@
     <symbol id="ui-camera" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M208,56H180.28L166.65,35.56A8,8,0,0,0,160,32H96a8,8,0,0,0-6.65,3.56L75.71,56H48A24,24,0,0,0,24,80V192a24,24,0,0,0,24,24H208a24,24,0,0,0,24-24V80A24,24,0,0,0,208,56Zm-44,76a36,36,0,1,1-36-36A36,36,0,0,1,164,132Z"/></symbol>
     <symbol id="ui-more" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M144,128a16,16,0,1,1-16-16A16,16,0,0,1,144,128ZM60,112a16,16,0,1,0,16,16A16,16,0,0,0,60,112Zm136,0a16,16,0,1,0,16,16A16,16,0,0,0,196,112Z"/></symbol>
 <symbol id="ui-panel-left" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40Zm0,160H88V56H216V200Z"/></symbol>
-<symbol id="ui-panel-right" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" transform="translate(256 0) scale(-1 1)" d="M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40Zm0,160H88V56H216V200Z"/></symbol>
 <symbol id="ui-chat" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M128,24A104,104,0,0,0,36.18,176.88L24.83,210.93a16,16,0,0,0,20.24,20.24l34.05-11.35A104,104,0,1,0,128,24ZM84,140a12,12,0,1,1,12-12A12,12,0,0,1,84,140Zm44,0a12,12,0,1,1,12-12A12,12,0,0,1,128,140Zm44,0a12,12,0,1,1,12-12A12,12,0,0,1,172,140Z"/></symbol>
     <symbol id="ui-palette" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M200.77,53.89A103.27,103.27,0,0,0,128,24h-1.07A104,104,0,0,0,24,128c0,43,26.58,79.06,69.36,94.17A32,32,0,0,0,136,192a16,16,0,0,1,16-16h46.21a31.81,31.81,0,0,0,31.2-24.88,104.43,104.43,0,0,0,2.59-24A103.28,103.28,0,0,0,200.77,53.89ZM84,168a12,12,0,1,1,12-12A12,12,0,0,1,84,168Zm0-56a12,12,0,1,1,12-12A12,12,0,0,1,84,112Zm44-24a12,12,0,1,1,12-12A12,12,0,0,1,128,88Zm44,24a12,12,0,1,1,12-12A12,12,0,0,1,172,112Z"/></symbol>
     <symbol id="ui-puzzle" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M165.78,224H208a16,16,0,0,0,16-16V170.35A8,8,0,0,0,212.94,163a23.37,23.37,0,0,1-8.94,1.77c-13.23,0-24-11.1-24-24.73s10.77-24.73,24-24.73a23.37,23.37,0,0,1,8.94,1.77A8,8,0,0,0,224,109.65V72a16,16,0,0,0-16-16H171.78a35.36,35.36,0,0,0,.22-4,36,36,0,0,0-72,0,35.36,35.36,0,0,0,.22,4H64A16,16,0,0,0,48,72v32.22a35.36,35.36,0,0,0-4-.22,36,36,0,0,0,0,72,35.36,35.36,0,0,0,4-.22V208a16,16,0,0,0,16,16h42.22"/></symbol>
-    <symbol id="ui-config-key" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M16 2a6 6 0 0 0-5.65 8.02L2 18.37V22h4v-2h2v-2h2l4.34-4.34A6 6 0 1 0 16 2Zm1.5 2.7a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6Z"/></symbol>
+    <symbol id="ui-config-key" viewBox="0 0 24 24"><path d="M14 14.2a6 6 0 1 0-4.2-4.2L3 16.8V21h4v-3h3v-2Z"/><circle cx="16.7" cy="7.3" r="1.15"/></symbol>
     <symbol id="ui-settings" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M237.94,107.21a8,8,0,0,0-3.89-5.4l-29.83-17-.12-33.62a8,8,0,0,0-2.83-6.08,111.91,111.91,0,0,0-36.72-20.67,8,8,0,0,0-6.46.59L128,41.85,97.88,25a8,8,0,0,0-6.47-.6A111.92,111.92,0,0,0,54.73,45.15a8,8,0,0,0-2.83,6.07l-.15,33.65-29.83,17a8,8,0,0,0-3.89,5.4,106.47,106.47,0,0,0,0,41.56,8,8,0,0,0,3.89,5.4l29.83,17,.12,33.63a8,8,0,0,0,2.83,6.08,111.91,111.91,0,0,0,36.72,20.67,8,8,0,0,0,6.46-.59L128,214.15,158.12,231a7.91,7.91,0,0,0,3.9,1,8.09,8.09,0,0,0,2.57-.42,112.1,112.1,0,0,0,36.68-20.73,8,8,0,0,0,2.83-6.07l.15-33.65,29.83-17a8,8,0,0,0,3.89-5.4A106.47,106.47,0,0,0,237.94,107.21ZM128,168a40,40,0,1,1,40-40A40,40,0,0,1,128,168Z"/></symbol>
     <symbol id="ui-robot" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M200,48H136V16a8,8,0,0,0-16,0V48H56A32,32,0,0,0,24,80V192a32,32,0,0,0,32,32H200a32,32,0,0,0,32-32V80A32,32,0,0,0,200,48ZM172,96a12,12,0,1,1-12,12A12,12,0,0,1,172,96ZM96,184H80a16,16,0,0,1,0-32H96ZM84,120a12,12,0,1,1,12-12A12,12,0,0,1,84,120Zm60,64H112V152h32Zm32,0H160V152h16a16,16,0,0,1,0,32Z"/></symbol>
     <symbol id="ui-brain" viewBox="0 0 256 256"><path fill="currentColor" stroke="none" d="M212,76V72a44,44,0,0,0-74.86-31.31,3.93,3.93,0,0,0-1.14,2.8v88.72a4,4,0,0,0,6.2,3.33A47.67,47.67,0,0,1,167.68,128a8.18,8.18,0,0,1,8.31,7.58,8,8,0,0,1-8,8.42,32,32,0,0,0-32,32v33.88a4,4,0,0,0,1.49,3.12,47.92,47.92,0,0,0,74.21-17.16,4,4,0,0,0-4.49-5.56A68.06,68.06,0,0,1,192,192h-7.73a8.18,8.18,0,0,1-8.25-7.47,8,8,0,0,1,8-8.53h8a51.6,51.6,0,0,0,24-5.88v0A52,52,0,0,0,212,76Zm-12,36h-4a36,36,0,0,1-36-36V72a8,8,0,0,1,16,0v4a20,20,0,0,0,20,20h4a8,8,0,0,1,0,16ZM88,28A44.05,44.05,0,0,0,44,72v4a52,52,0,0,0-4,94.12h0A51.6,51.6,0,0,0,64,176h7.73A8.18,8.18,0,0,1,80,183.47,8,8,0,0,1,72,192H64a67.48,67.48,0,0,1-15.21-1.73,4,4,0,0,0-4.5,5.55A47.93,47.93,0,0,0,118.51,213a4,4,0,0,0,1.49-3.12V176a32,32,0,0,0-32-32,8,8,0,0,1-8-8.42A8.18,8.18,0,0,1,88.32,128a47.67,47.67,0,0,1,25.48,7.54,4,4,0,0,0,6.2-3.33V43.49a4,4,0,0,0-1.14-2.81A43.85,43.85,0,0,0,88,28Zm8,48a36,36,0,0,1-36,36H56a8,8,0,0,1,0-16h4A20,20,0,0,0,80,76V72a8,8,0,0,1,16,0Z"/></symbol>
@@ -151,51 +152,76 @@
 </svg>
 <div class="app">
   <button type="button" class="mobile-toolbar-button mobile-menu-button" id="mobileMenuBtn" title="打开导航" data-i18n-title="tip.openNav" aria-label="打开导航" data-i18n-aria="tip.openNav"><svg class="ui-icon"><use href="#ui-menu"/></svg></button>
-  <button type="button" class="mobile-toolbar-button mobile-files-button" id="mobileFilesBtn" title="打开项目工具" data-i18n-title="tip.projectTools" aria-label="打开项目工具" data-i18n-aria="tip.projectTools"><svg class="ui-icon"><use href="#ui-folder"/></svg></button>
   <div class="mobile-drawer-backdrop" id="mobileDrawerBackdrop" hidden></div>
   <aside class="sidebar" id="sidebar">
+    <nav class="sidebar-nav" aria-label="工作区导航" data-i18n-aria="tip.workspaceNav">
+      <div class="sidebar-primary">
+        <button type="button" class="nav-btn active rail-action" data-view="chat" title="对话" data-i18n-title="nav.chat">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 10a3 3 0 0 1 1.14-2.35l5.5-4.2a3 3 0 0 1 3.72 0l5.5 4.2A3 3 0 0 1 20.5 10v8.2a2.3 2.3 0 0 1-2.3 2.3h-3.4v-5.2a2.8 2.8 0 0 0-5.6 0v5.2H5.8a2.3 2.3 0 0 1-2.3-2.3Z"/></svg>
+          <span class="rail-label" data-i18n="nav.chat">对话</span>
+        </button>
+        <button type="button" class="nav-btn rail-action" data-view="settings" title="配置" data-i18n-title="nav.settings">
+          <svg aria-hidden="true"><use href="#ui-config-key"/></svg>
+          <span class="rail-label" data-i18n="nav.settings">配置</span>
+        </button>
+        <button type="button" class="rail-action" data-sidebar-view="skills" title="技能" data-i18n-title="nav.skills" aria-label="技能" data-i18n-aria="nav.skills">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11.25 3.5c0 5 2.75 8 8 8-5.25 0-8 3-8 8 0-5-2.75-8-8-8 5.25 0 8-3 8-8ZM19 2v5m-2.5-2.5h5m-3 12v4m-2-2h4"/></svg>
+        </button>
+        <button type="button" class="rail-action" id="sidebarMoreToggle" aria-controls="sidebarMore" aria-expanded="false" title="更多操作" data-i18n-title="session.more" aria-label="更多操作" data-i18n-aria="session.more">
+          <svg class="ui-icon" aria-hidden="true"><use href="#ui-more"/></svg>
+        </button>
+      </div>
+      <button type="button" class="rail-action" id="sidebarSettingsToggle" aria-controls="sidebarSettings" aria-expanded="false" title="设置" data-i18n-title="hub.title" aria-label="设置" data-i18n-aria="hub.title">
+        <svg class="ui-icon" aria-hidden="true"><use href="#ui-settings"/></svg>
+      </button>
+      <div class="sidebar-popover" id="sidebarMore" role="group" aria-label="更多操作" data-i18n-aria="session.more" hidden>
+        <div data-sidebar-links="bots plugins mcp token-calculator"></div>
+      </div>
+      <div class="sidebar-popover" id="sidebarSettings" role="group" aria-label="设置" data-i18n-aria="hub.title" hidden>
+        <div data-sidebar-links="scheduled appearance soul pet sync"></div>
+        <label class="sidebar-autostart" for="autostartToggle" title="开机时自动启动 iExA 服务">
+          <span class="sidebar-autostart-label" data-i18n="sidebar.autostart">开机自启</span>
+          <input type="checkbox" id="autostartToggle" class="sidebar-autostart-input" role="switch" aria-label="开机自启" data-i18n-aria="sidebar.autostart">
+          <span class="sidebar-autostart-track" aria-hidden="true"><span class="sidebar-autostart-thumb"></span></span>
+        </label>
+        <div data-sidebar-links="doc about"></div>
+        <button type="button" id="settingsHomeBtn" class="nav-btn" data-view="settings-home"><svg class="ui-icon" aria-hidden="true"><use href="#ui-settings"/></svg><span data-i18n="sidebar.allSettings">所有设置</span></button>
+      </div>
+    </nav>
     <div class="sidebar-header">
       <div class="brand-row">
-        <div class="brand-copy">
-          <div class="brand-title">
-            <h1 id="brandName">iExA</h1>
-            <img class="brand-logo" src="mobile-pair-logo.png" width="20" height="20" alt="iExA-WIN Logo">
-          </div>
-          <span class="version" id="sysVersion">Windows</span>
-          <div class="sidebar-unread" id="sidebarUnread" hidden>
-            <span class="sidebar-unread-text">未读消息</span>
-            <span class="sidebar-unread-badge" id="sidebarUnreadBadge">0</span>
-          </div>
+        <div class="brand-title">
+          <h1 id="brandName">iExA</h1>
+          <button type="button" id="sidebarModeToggle" aria-controls="sidebarMode" aria-expanded="false" title="切换对话模式" data-i18n-title="sidebar.mode" aria-label="切换对话模式" data-i18n-aria="sidebar.mode">
+            <svg class="ui-icon" aria-hidden="true"><use href="#ui-chevron-down"/></svg>
+            <span class="sidebar-unread" id="sidebarUnread" hidden>
+              <span class="rail-label">未读消息</span>
+              <span class="sidebar-unread-badge" id="sidebarUnreadBadge">0</span>
+            </span>
+          </button>
         </div>
+        <button type="button" class="sessions-archive-manager ui-icon-button" id="archiveManagerBtn" title="管理已存档会话" data-i18n-title="tip.archivedSessions" aria-label="管理已存档会话" data-i18n-aria="tip.archivedSessions"><svg class="ui-icon" aria-hidden="true"><use href="#ui-archive"/></svg></button>
+        <button type="button" class="ui-icon-button" id="sidebarSearchToggle" aria-controls="sidebarSearch" aria-expanded="false" title="搜索会话" data-i18n-title="search.sessions" aria-label="搜索会话" data-i18n-aria="search.sessions"><svg class="ui-icon" aria-hidden="true"><use href="#ui-search"/></svg></button>
       </div>
-      <label class="sidebar-autostart" for="autostartToggle" title="开机时自动启动 iExA 服务">
-        <span class="sidebar-autostart-label">开机自启</span>
-        <input type="checkbox" id="autostartToggle" class="sidebar-autostart-input" role="switch" aria-label="开机自启">
-        <span class="sidebar-autostart-track" aria-hidden="true"><span class="sidebar-autostart-thumb"></span></span>
-      </label>
+      <div id="sidebarMode" class="sidebar-popover" role="group" aria-label="切换对话模式" data-i18n-aria="sidebar.mode" hidden>
+        <button type="button" class="session-mode-btn is-active" data-session-mode="standard"><img class="brand-logo" src="mobile-pair-logo.png" width="20" height="20" alt=""><span data-i18n="sidebar.agent">Agent 对话</span></button>
+        <button type="button" class="session-mode-btn" data-session-mode="natural"><svg class="ui-icon" aria-hidden="true"><use href="#ui-heart"/></svg><span>小楠 (Preview)</span></button>
+        <span class="version" id="sysVersion">Windows</span>
+      </div>
     </div>
-    <!-- Navigation and sessions share one sidebar scroller. -->
     <div class="sidebar-scroll" id="sidebarScroll">
     <button type="button" class="shell-new-thread" id="shellNewThread" title="新聊天" data-i18n-title="tip.newTaskShortcut"><span class="shell-new-thread-icon"><svg class="ui-icon" aria-hidden="true"><use href="#ui-new-session"/></svg></span><span data-i18n="nav.newTask">新聊天</span></button>
-    <nav class="sidebar-nav" aria-label="工作区导航" data-i18n-aria="tip.workspaceNav">
-      <div class="sidebar-primary"><button class="nav-btn active" data-view="chat"><svg class="ui-icon" aria-hidden="true"><use href="#ui-chat"/></svg><span data-i18n="nav.chat">对话</span></button>
-<button class="nav-btn" data-view="settings"><svg class="ui-icon" aria-hidden="true"><use href="#ui-config-key"/></svg><span data-i18n="nav.settings">配置</span></button></div>
-      <button type="button" id="settingsHomeBtn" class="nav-btn" data-view="settings-home"><svg class="ui-icon" aria-hidden="true"><use href="#ui-settings"/></svg><span data-i18n="hub.title">设置</span></button>
-    </nav>
     <div class="sidebar-sessions">
       <div class="sessions-header">
-        <span class="sessions-title" data-i18n="ui.1">项目与对话</span>
-        <button type="button" class="ui-icon-button" id="shellNewCategory" title="新建分类" data-i18n-title="session.newCategory" aria-label="新建分类" data-i18n-aria="session.newCategory"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-plus"/></svg></button>
-        <button type="button" class="sessions-archive-manager ui-icon-button" id="archiveManagerBtn" title="管理已存档会话" data-i18n-title="tip.archivedSessions" aria-label="管理已存档会话" data-i18n-aria="tip.archivedSessions"><svg class="ui-icon" aria-hidden="true"><use href="#ui-archive"/></svg></button>
-        <button class="sessions-new-btn ui-icon-button" id="newSessionBtn" title="新建会话" data-i18n-title="tip.newSession" aria-label="新建会话" data-i18n-aria="tip.newSession"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-edit"/></svg></button>
+        <span class="sessions-title" data-i18n="session.naturalHeading">小楠现在很开心</span>
+        <button type="button" class="sidebar-new-category" id="shellNewCategory" data-i18n="session.newCategory">新建分类</button>
+        <button class="sessions-new-btn ui-icon-button" hidden id="newSessionBtn" title="新建会话" data-i18n-title="tip.newSession" aria-label="新建会话" data-i18n-aria="tip.newSession"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-edit"/></svg></button>
       </div>
-      <div class="session-mode-switch" role="group" aria-label="会话模式">
-        <button type="button" class="session-mode-btn is-active" data-session-mode="standard">Agent对话</button>
-        <button type="button" class="session-mode-btn" data-session-mode="natural">小楠(Preview)</button>
-      </div>
+      <div class="sidebar-search" id="sidebarSearch" inert>
       <div class="search-box">
-        <input type="text" id="searchInput" class="search-input" placeholder="搜索会话" data-i18n-placeholder="ui.p1" aria-label="搜索会话" data-i18n-placeholder="search.sessions" data-i18n-aria="search.sessions">
+        <input type="text" id="searchInput" class="search-input" placeholder="搜索会话" aria-label="搜索会话" data-i18n-placeholder="search.sessions" data-i18n-aria="search.sessions">
         <button type="button" class="search-clear ui-icon-button" id="searchClear" title="清除搜索" data-i18n-title="tip.clearSearch" style="display:none;" aria-label="清除搜索" data-i18n-aria="tip.clearSearch"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-close"/></svg></button>
+      </div>
       </div>
       <div class="search-results" id="searchResults" style="display:none;"></div>
       <div class="sessions-list" id="sessionsList">
@@ -215,14 +241,12 @@
 
   <main class="main">
     <header class="workbench-header">
-      <div class="workbench-breadcrumb"><svg class="ui-icon" aria-hidden="true"><use href="#ui-folder"/></svg><span id="shellProjectCrumb" data-i18n="ui.4">本地工作区</span><span class="breadcrumb-divider">/</span><strong id="shellViewTitle" data-i18n="ui.5">对话</strong></div>
       <div class="workbench-header-actions">
-        <button type="button" class="shell-toolbar-button" id="naturalChatBtn" aria-label="切换到小楠(Preview)" data-i18n-aria="tip.naturalChat" aria-pressed="false" title="切换到小楠(Preview)" data-i18n-title="tip.naturalChat"><svg class="ui-icon" aria-hidden="true"><use href="#ui-heart"/></svg></button>
-        <button type="button" class="shell-toolbar-button" id="leftPanelToggle" aria-label="隐藏左侧栏" data-i18n-aria="tip.hideSidebar" aria-expanded="true" aria-controls="sidebar" title="隐藏左侧栏" data-i18n-title="tip.hideSidebar"><svg class="ui-icon" aria-hidden="true"><use href="#ui-panel-left"/></svg></button>
-        <button type="button" class="shell-toolbar-button" id="shellFocusBtn" aria-label="切换专注布局" data-i18n-aria="tip.focusLayout" aria-pressed="false" title="切换专注布局" data-i18n-title="tip.focusLayout"><svg class="ui-icon" aria-hidden="true"><use href="#ui-monitor"/></svg></button>
-        <button type="button" class="shell-toolbar-button" id="rightPanelToggle" aria-label="隐藏右侧栏" data-i18n-aria="tip.hideRightPanel" aria-expanded="true" aria-controls="filesPanel" title="隐藏右侧栏" data-i18n-title="tip.hideRightPanel"><svg class="ui-icon" aria-hidden="true"><use href="#ui-panel-right"/></svg></button>
-        <button type="button" class="shell-toolbar-button" id="shellOpenProject"><svg class="ui-icon" aria-hidden="true"><use href="#ui-folder"/></svg><span data-i18n="ui.6">打开项目</span></button>
+        <button type="button" class="shell-toolbar-button" id="shellTerminalBtn" aria-haspopup="dialog" aria-controls="terminalDialog" aria-label="终端" data-i18n-aria="ui.47" title="终端" data-i18n-title="ui.47"><svg class="ui-icon" aria-hidden="true"><use href="#ui-terminal"/></svg><span data-i18n="ui.47">终端</span></button>
+        <button type="button" class="shell-toolbar-button" id="shellOpenProject" aria-haspopup="dialog" aria-controls="projectDialog" aria-label="项目" data-i18n-aria="ui.43" title="打开项目工具" data-i18n-title="tip.projectTools"><svg class="ui-icon" aria-hidden="true"><use href="#ui-folder"/></svg><span data-i18n="ui.43">项目</span></button>
+        <button type="button" class="shell-toolbar-button" id="naturalChatBtn" aria-label="小楠" data-i18n-aria="wb.naturalName" aria-pressed="false" title="切换到小楠(Preview)" data-i18n-title="tip.naturalChat"><svg class="ui-icon" aria-hidden="true"><use href="#ui-heart"/></svg><span data-i18n="wb.naturalName">小楠</span></button>
       </div>
+      <button type="button" class="shell-toolbar-button" id="leftPanelToggle" aria-label="隐藏左侧栏" data-i18n-aria="tip.hideSidebar" aria-expanded="true" aria-controls="sidebar" title="隐藏左侧栏" data-i18n-title="tip.hideSidebar"><svg class="ui-icon" aria-hidden="true"><use href="#ui-panel-left"/></svg></button>
       <div class="window-controls" id="windowControls" role="toolbar" aria-label="窗口控制" data-i18n-aria="tip.windowControls" hidden>
         <button type="button" id="windowMinimize" class="window-control" aria-label="最小化" data-i18n-aria="tip.minimize" title="最小化" data-i18n-title="tip.minimize"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5h10"/></svg></button>
         <button type="button" id="windowMaximize" class="window-control" aria-label="最大化" data-i18n-aria="tip.maximize" title="最大化" data-i18n-title="tip.maximize"><svg viewBox="0 0 16 16" aria-hidden="true"><rect class="window-maximize-icon" x="3.5" y="3.5" width="9" height="9"/><path class="window-restore-icon" d="M5.5 5.5v-3h8v8h-3m-8-5h8v8h-8z"/></svg></button>
@@ -233,12 +257,15 @@
     <div class="view active" id="view-chat">
       <div class="chat-layout">
         <div class="chat-container">
-          <div class="chat-focus-reveal" aria-hidden="false">
-            <button type="button" class="chat-focus-toggle" id="chatFocusToggle" aria-pressed="false" title="隐藏左右面板，展开聊天区" data-i18n-title="tip.hidePanels">
-              <svg class="chat-focus-toggle-icon chat-focus-icon-expand" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path fill="currentColor" stroke="none" d="M220,48V96a12,12,0,0,1-24,0V77l-39.51,39.52a12,12,0,0,1-17-17L179,60H160a12,12,0,0,1,0-24h48A12,12,0,0,1,220,48ZM99.51,139.51,60,179V160a12,12,0,0,0-24,0v48a12,12,0,0,0,12,12H96a12,12,0,0,0,0-24H77l39.52-39.51a12,12,0,0,0-17-17Z"/></svg>
-              <svg class="chat-focus-toggle-icon chat-focus-icon-collapse" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path fill="currentColor" stroke="none" d="M216.49,56.48,177,96h19a12,12,0,0,1,0,24H148a12,12,0,0,1-12-12V60a12,12,0,0,1,24,0V79l39.51-39.52a12,12,0,0,1,17,17ZM108,136H60a12,12,0,0,0,0,24H79L39.51,199.51a12,12,0,0,0,17,17L96,177v19a12,12,0,0,0,24,0V148A12,12,0,0,0,108,136Z"/></svg>
-              <span class="chat-focus-toggle-label" data-i18n="ui.7">展开聊天</span>
-            </button>
+          <div class="chat-view-tabs" id="chatViewTabs">
+            <div class="chat-view-identity">
+              <span class="chat-view-title" id="chatViewTitle">新聊天</span>
+              <span class="chat-view-typing" id="shellTyping" role="status" data-i18n="wb.naturalTyping" hidden>(对方正在输入...)</span>
+            </div>
+            <div class="chat-view-switch" role="tablist" aria-label="对话视图">
+              <button type="button" class="chat-view-tab is-active" data-chat-view="conversation" role="tab" aria-selected="true">对话</button>
+              <button type="button" class="chat-view-tab" data-chat-view="trajectory" role="tab" aria-selected="false">轨迹</button>
+            </div>
           </div>
           <div class="goal-bar" id="goalBar" hidden>
             <svg class="ui-icon" aria-hidden="true"><use href="#ui-pin"/></svg>
@@ -247,43 +274,35 @@
             <span class="goal-bar-status" id="goalBarStatus"></span>
             <button type="button" class="goal-bar-clear" id="goalBarClear" title="清除目标" data-i18n-title="tip.clearGoal" aria-label="清除目标" data-i18n-aria="tip.clearGoal"><svg class="ui-icon" aria-hidden="true"><use href="#ui-close"/></svg></button>
           </div>
-          <div class="chat-view-tabs" id="chatViewTabs" role="tablist" aria-label="对话视图">
-        <button type="button" class="chat-view-tab is-active" data-chat-view="conversation" role="tab" aria-selected="true">对话</button>
-        <button type="button" class="chat-view-tab" data-chat-view="trajectory" role="tab" aria-selected="false">轨迹</button>
-      </div>
-      <div class="trajectory-view" id="trajectoryView" hidden>
-        <div class="trajectory-toolbar">
-          <div class="trajectory-filters" role="group" aria-label="筛选轨迹">
-            <button type="button" class="trajectory-filter is-active" data-trajectory-filter="all">全部</button>
-            <button type="button" class="trajectory-filter" data-trajectory-filter="tool">工具</button>
-            <button type="button" class="trajectory-filter" data-trajectory-filter="thinking">思考</button>
-            <button type="button" class="trajectory-filter" data-trajectory-filter="error">错误</button>
-          </div>
-          <span class="trajectory-count" id="trajectoryCount"></span>
-          <button type="button" class="trajectory-refresh" id="trajectoryRefresh">刷新</button>
-        </div>
-        <div class="trajectory-body">
-          <div class="trajectory-list" id="trajectoryList" role="list"></div>
-          <aside class="trajectory-inspector" id="trajectoryInspector" hidden></aside>
-        </div>
-      </div>
-      <div class="chat-messages-area">
-            <div class="chat-messages" id="chatMessages">
-              <div class="welcome">
-                <div class="welcome-head">
-                  <img class="welcome-logo" src="mobile-pair-logo.png" width="34" height="34" alt="iExA">
-                  <h2 data-i18n="ui.9">今天想构建什么？</h2>
+          <div class="chat-view-stage">
+            <div class="trajectory-view" id="trajectoryView" hidden>
+              <div class="trajectory-toolbar">
+                <div class="trajectory-filters" role="group" aria-label="筛选轨迹">
+                  <button type="button" class="trajectory-filter is-active" data-trajectory-filter="all">全部</button>
+                  <button type="button" class="trajectory-filter" data-trajectory-filter="tool">工具</button>
+                  <button type="button" class="trajectory-filter" data-trajectory-filter="thinking">思考</button>
+                  <button type="button" class="trajectory-filter" data-trajectory-filter="error">错误</button>
                 </div>
-                <p data-i18n="ui.10">从一个想法、一处问题，或一个项目开始。</p>
-                <div class="quick-actions">
-                  <button class="quick-btn" data-ui-action="sendQuick" data-ui-arg="列出当前目录的文件"><svg class="ui-icon" aria-hidden="true"><use href="#ui-folder"/></svg><span data-i18n="ui.11">列出文件</span></button>
-                  <button class="quick-btn" data-ui-action="sendQuick" data-ui-arg="我的操作系统和硬件配置是什么？"><svg class="ui-icon" aria-hidden="true"><use href="#ui-monitor"/></svg><span data-i18n="ui.12">系统信息</span></button>
-                  <button class="quick-btn" data-ui-action="sendQuick" data-ui-arg="创建一个简单的 Python Web 服务器脚本"><svg class="ui-icon" aria-hidden="true"><use href="#ui-code"/></svg><span data-i18n="ui.13">生成 Python 脚本</span></button>
-                </div>
+                <span class="trajectory-count" id="trajectoryCount"></span>
+                <button type="button" class="trajectory-refresh" id="trajectoryRefresh">刷新</button>
+              </div>
+              <div class="trajectory-body">
+                <div class="trajectory-list" id="trajectoryList" role="list"></div>
+                <aside class="trajectory-inspector" id="trajectoryInspector" hidden></aside>
               </div>
             </div>
-            <div class="chat-messages-overlay" aria-hidden="true">
-              <button type="button" class="scroll-to-bottom-btn" id="scrollToBottomBtn" title="回到最新消息" data-i18n-title="tip.jumpToLatest" aria-label="回到最新消息" data-i18n-aria="tip.jumpToLatest" style="display:none;"><span aria-hidden="true"></span></button>
+            <div class="chat-messages-area">
+              <div class="chat-messages" id="chatMessages">
+                <div class="welcome">
+                  <div class="welcome-head">
+                    <img class="welcome-logo" src="mobile-pair-logo.png" width="34" height="34" alt="iExA">
+                    <h2 data-i18n="ui.startNow">立刻开始</h2>
+                  </div>
+                </div>
+              </div>
+              <div class="chat-messages-overlay" aria-hidden="true">
+                <button type="button" class="scroll-to-bottom-btn" id="scrollToBottomBtn" title="回到最新消息" data-i18n-title="tip.jumpToLatest" aria-label="回到最新消息" data-i18n-aria="tip.jumpToLatest" style="display:none;"><span aria-hidden="true"></span></button>
+              </div>
             </div>
           </div>
           <aside id="subAgentPanel" aria-label="子代理调度" data-i18n-aria="tip.subagentScheduling" hidden></aside>
@@ -297,14 +316,6 @@
               <button type="button" class="paused-banner-end" id="pausedEnd" data-i18n="ui.16">结束任务</button>
               <button type="button" class="paused-banner-resume" id="pausedResume" data-i18n="ui.17">继续</button>
             </div>
-          </div>
-          <div class="hero-workspace" id="heroWorkspace">
-            <button type="button" class="hero-workspace-chip" id="heroWorkspaceChip" aria-haspopup="menu" aria-expanded="false" title="切换或打开项目文件夹" data-i18n-title="tip.switchProject">
-              <svg class="ui-icon hero-workspace-folder" aria-hidden="true"><use href="#ui-folder"/></svg>
-              <span class="hero-workspace-label" id="heroWorkspaceLabel" data-i18n="ui.18">打开项目文件夹</span>
-              <svg class="ui-icon hero-workspace-chevron" aria-hidden="true"><use href="#ui-chevron-down"/></svg>
-            </button>
-            <div class="hero-workspace-menu" id="heroWorkspaceMenu" role="menu" aria-labelledby="heroWorkspaceChip" hidden></div>
           </div>
            <div class="composer-dock" id="composerDock" hidden></div>
 <div class="chat-input-area">
@@ -332,46 +343,61 @@
                   </button>
                 </div>
               </div>
-              <div class="model-selector-wrap" id="modelSelectorWrap">
-                <button type="button" id="modelSelector" class="model-selector" title="选择模型" data-i18n-title="tip.selectModel" aria-haspopup="dialog" aria-expanded="false">
-                  <span class="model-selector-label" id="modelSelectorLabel" data-i18n="ui.20">— 尚未配置模型 —</span>
-                  <span class="model-selector-chevron" aria-hidden="true"></span>
-                </button>
-                <div class="model-selector-menu" id="modelSelectorMenu" role="dialog" aria-label="选择模型" data-i18n-aria="tip.selectModel" style="display:none;">
-                  <div class="model-selector-list" id="modelSelectorList" role="listbox" aria-label="模型列表" data-i18n-aria="tip.modelList"></div>
-                  <div class="model-selector-footer">
-                    <button type="button" class="model-selector-refresh" id="modelSelectorRefresh" title="重新拉取模型列表" data-i18n-title="tip.refreshModels">
-                      <svg class="ui-icon" aria-hidden="true"><use href="#ui-refresh"/></svg>
-                      <span data-i18n="ui.21">刷新列表</span>
-                    </button>
+              <div class="model-reasoning" id="modelReasoning">
+                <div class="model-selector-wrap" id="modelSelectorWrap">
+                  <button type="button" id="modelSelector" class="model-selector" title="选择模型" data-i18n-title="tip.selectModel" aria-haspopup="dialog" aria-expanded="false">
+                    <span class="model-selector-label" id="modelSelectorLabel" data-i18n="ui.20">— 尚未配置模型 —</span>
+                    <span class="model-selector-chevron" aria-hidden="true"></span>
+                  </button>
+                  <div class="model-selector-menu" id="modelSelectorMenu" role="dialog" aria-label="选择模型" data-i18n-aria="tip.selectModel" style="display:none;">
+                    <div class="model-selector-list" id="modelSelectorList" role="listbox" aria-label="模型列表" data-i18n-aria="tip.modelList"></div>
+                    <div class="model-selector-footer">
+                      <button type="button" class="model-selector-refresh" id="modelSelectorRefresh" title="重新拉取模型列表" data-i18n-title="tip.refreshModels">
+                        <svg class="ui-icon" aria-hidden="true"><use href="#ui-refresh"/></svg>
+                        <span data-i18n="ui.21">刷新列表</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div class="thinking-level-wrap" id="thinkingLevelWrap" hidden>
+                  <button type="button" class="thinking-level-btn" id="thinkingLevelBtn" title="思考档位" data-i18n-title="tip.reasoningLevel" aria-haspopup="dialog" aria-controls="thinkingLevelMenu" aria-expanded="false" data-level="medium">
+                    <span class="thinking-level-icon" aria-hidden="true">
+                      <svg class="ui-icon" aria-hidden="true"><use href="#ui-reasoning"/></svg>
+                    </span>
+                    <span class="thinking-level-label" id="thinkingLevelLabel" data-i18n="ui.22">标准</span>
+                    <span class="thinking-level-chevron" aria-hidden="true"></span>
+                  </button>
+                  <div class="thinking-level-menu" id="thinkingLevelMenu" role="dialog" aria-label="思考档位" data-i18n-aria="tip.reasoningLevel" style="display:none;">
+                    <div class="thinking-slider-header">
+                      <span class="thinking-slider-value" id="thinkingSliderValue">标准</span>
+                      <span class="thinking-slider-description" id="thinkingSliderDescription"></span>
+                      <button type="button" class="thinking-slider-model" id="thinkingSliderModel" aria-haspopup="dialog" aria-controls="modelSelectorMenu" hidden>
+                        <span id="thinkingSliderModelName"></span>
+                        <svg class="ui-icon" aria-hidden="true"><use href="#ui-chevron-right"/></svg>
+                      </button>
+                      <button type="button" class="thinking-slider-reset" id="thinkingSliderReset" title="恢复默认档位" data-i18n-title="tip.resetLevel" aria-label="恢复默认思考档位" data-i18n-aria="tip.resetReasoning">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v5h5M3.5 9a9 9 0 1 1-.25 5"/></svg>
+                      </button>
+                    </div>
+                    <div class="thinking-slider-controls">
+                      <div class="thinking-slider-track" id="thinkingSliderTrack">
+                        <div class="thinking-slider-rail" aria-hidden="true">
+                          <span class="thinking-slider-fill"><span class="thinking-slider-sheen"></span><span class="thinking-slider-flow"></span></span>
+                        </div>
+                        <div class="thinking-slider-ticks" id="thinkingSliderTicks" aria-hidden="true"></div>
+                        <span class="thinking-slider-thumb" aria-hidden="true"></span>
+                        <input type="range" id="thinkingLevelSlider" min="0" max="4" step="1" value="2" aria-label="思考档位" data-i18n-aria="tip.reasoningLevel" aria-valuetext="标准" aria-describedby="thinkingSliderDescription thinkingSliderNote">
+                      </div>
+                      <button type="button" class="thinking-slider-infinity" id="thinkingSliderInfinity" aria-pressed="false" data-i18n-title="think.followMax" data-i18n-aria="think.followMax">
+                        <svg viewBox="0 0 32 18" aria-hidden="true"><path d="M16 9C12.8 5.3 10.3 3 7.4 3a6 6 0 0 0 0 12C13.5 15 18.5 3 24.6 3a6 6 0 0 1 0 12c-2.9 0-5.4-2.3-8.6-6Z"/></svg>
+                      </button>
+                    </div>
+                    <span class="thinking-slider-note" id="thinkingSliderNote" hidden></span>
+                    <span class="thinking-slider-feedback" id="thinkingSliderFeedback" role="status" hidden></span>
                   </div>
                 </div>
               </div>
               <button type="button" class="fast-mode-btn" id="fastModeBtn" title="Codex Fast：请求 service_tier: priority" data-i18n-title="tip.codexFast" aria-pressed="false" style="display:none;"><svg class="fast-mode-bolt" viewBox="0 0 256 256" aria-hidden="true"><use href="#ui-bolt"></use></svg><span>Fast</span></button>
-              <div class="thinking-level-wrap" id="thinkingLevelWrap">
-                <button type="button" class="thinking-level-btn" id="thinkingLevelBtn" title="思考档位" data-i18n-title="tip.reasoningLevel" aria-haspopup="dialog" aria-expanded="false" data-level="medium">
-                  <span class="thinking-level-icon" aria-hidden="true">
-                    <svg class="ui-icon" aria-hidden="true"><use href="#ui-reasoning"/></svg>
-                  </span>
-                  <span class="thinking-level-label" id="thinkingLevelLabel" data-i18n="ui.22">标准</span>
-                  <span class="thinking-level-chevron" aria-hidden="true"></span>
-                </button>
-                <div class="thinking-level-menu" id="thinkingLevelMenu" role="dialog" aria-label="思考档位" data-i18n-aria="tip.reasoningLevel" style="display:none;">
-                  <div class="thinking-slider-header">
-                    <span class="thinking-slider-value" id="thinkingSliderValue">标准<span aria-hidden="true"> ›</span></span>
-                    <button type="button" class="thinking-slider-reset" id="thinkingSliderReset" title="恢复默认档位" data-i18n-title="tip.resetLevel" aria-label="恢复默认思考档位" data-i18n-aria="tip.resetReasoning"><svg class="ui-icon" aria-hidden="true"><use href="#ui-retry"/></svg></button>
-                  </div>
-                  <div class="thinking-slider-track" id="thinkingSliderTrack">
-                    <div class="thinking-slider-rail" aria-hidden="true">
-                      <span class="thinking-slider-fill"><span class="thinking-slider-sheen"></span><span class="thinking-slider-flow"></span></span>
-                    </div>
-                    <input type="range" id="thinkingLevelSlider" min="0" max="4" step="1" value="2" aria-label="思考档位" data-i18n-aria="tip.reasoningLevel" aria-valuetext="标准">
-                    <div class="thinking-slider-ticks" id="thinkingSliderTicks" aria-hidden="true"></div>
-                  </div>
-                  <span class="thinking-slider-note" id="thinkingSliderNote" hidden></span>
-          <span class="thinking-slider-feedback" id="thinkingSliderFeedback" role="status" hidden></span>
-                </div>
-              </div>
               <div class="context-compaction-wrap" id="contextCompactionWrap">
                 <button type="button" class="context-compaction-btn" id="contextCompactionBtn" title="自动压缩档位" data-i18n-title="tip.autoCompress" aria-haspopup="listbox" aria-expanded="false" data-limit="auto">
                   <svg class="context-compaction-icon ui-icon" aria-hidden="true"><use href="#ui-compact"/></svg>
@@ -524,80 +550,6 @@
           </div>
         </div>
 
-        <div class="panel-resizer panel-resizer-files" id="filesResizer" role="separator" aria-orientation="vertical" aria-label="Resize files panel" tabindex="0"></div>
-        <aside class="files-panel" id="filesPanel">
-          <div class="files-panel-header">
-            <div class="files-panel-title">
-              <span id="filesPanelTitle" data-i18n="ui.43">项目</span>
-              <div class="files-panel-actions">
-                <button type="button" class="files-icon-btn ui-icon-button" id="filesOpenBtn" title="打开项目文件夹" data-i18n-title="tip.openProjectFolder" aria-label="打开项目文件夹" data-i18n-aria="tip.openProjectFolder"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-folder"/></svg></button>
-                <button type="button" class="files-icon-btn ui-icon-button" id="filesRefreshBtn" title="刷新项目文件" data-i18n-title="tip.refreshFiles" style="display:none;" aria-label="刷新项目文件" data-i18n-aria="tip.refreshFiles"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-refresh"/></svg></button>
-                <button type="button" class="files-icon-btn ui-icon-button" id="filesCloseProjectBtn" title="关闭项目" data-i18n-title="tip.closeProject" style="display:none;" aria-label="关闭项目" data-i18n-aria="tip.closeProject"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-close"/></svg></button>
-              </div>
-            </div>
-            <div class="files-path" id="filesPath" style="display:none;"></div>
-            <div class="files-crumb" id="filesCrumb" style="display:none;"></div>
-            <div class="workbench-tabs" id="workbenchTabs" aria-label="项目工作台" data-i18n-aria="tip.projectWorkbench">
-              <button type="button" class="workbench-tab active" data-workbench-view="files" data-i18n="ui.44">文件</button>
-              <button type="button" class="workbench-tab" data-workbench-view="git" data-i18n="ui.45">更改</button>
-              <button type="button" class="workbench-tab" data-workbench-view="search" data-i18n="ui.46">搜索</button>
-              <button type="button" class="workbench-tab" data-workbench-view="terminal" data-i18n="ui.47">终端</button>
-              <button type="button" class="workbench-tab" data-workbench-view="ide">IDE</button>
-            </div>
-          </div>
-          <div class="files-list" id="filesList">
-            <div class="files-empty-state" id="filesEmptyState">
-              <div class="files-empty-icon"><svg class="ui-icon" aria-hidden="true"><use href="#ui-folder"/></svg></div>
-              <p data-i18n="ui.48">尚未打开项目</p>
-              <p class="files-empty-hint" data-i18n="ui.49">打开一个文件夹后，这里会显示项目文件</p>
-              <button type="button" class="btn-primary btn-sm" id="filesOpenBtnMain" data-i18n="ui.6">打开项目</button>
-              <div class="files-recent" id="filesRecent" style="display:none;"></div>
-            </div>
-          </div>
-          <section class="workbench-panel git-panel" id="gitPanel" style="display:none;" aria-label="Git 更改" data-i18n-aria="tip.gitChanges">
-            <div class="workbench-empty" data-i18n="ui.50">打开项目后可查看 Git 更改。</div>
-          </section>
-          <section class="workbench-panel search-panel" id="searchPanel" style="display:none;" aria-label="项目搜索" data-i18n-aria="tip.projectSearch">
-            <div class="workspace-search-box">
-              <input id="workspaceSearchInput" type="search" placeholder="搜索项目内容（至少 2 个字符）" data-i18n-placeholder="ui.p3" autocomplete="off">
-            </div>
-            <div class="workspace-search-results" id="workspaceSearchResults">
-              <div class="workbench-empty" data-i18n="ui.51">输入内容以搜索项目文件。</div>
-            </div>
-          </section>
-          <section class="workbench-panel terminal-panel" id="terminalPanel" style="display:none;" aria-label="项目终端" data-i18n-aria="tip.projectTerminal">
-            <div class="terminal-toolbar">
-              <select id="terminalShell" aria-label="终端 Shell" data-i18n-aria="tip.terminalShell">
-                <option value="powershell">PowerShell</option>
-                <option value="cmd">CMD</option>
-                <option value="bash">Git Bash</option>
-                <option value="wsl">WSL</option>
-              </select>
-              <button type="button" id="terminalNewBtn" data-i18n="ui.52">新建</button>
-              <button type="button" id="terminalInterruptBtn" title="发送 Ctrl+C" data-i18n-title="tip.sendCtrlC">Ctrl+C</button>
-              <button type="button" id="terminalStopBtn" title="终止当前终端" data-i18n-title="tip.terminateTerminal" data-i18n="ui.53">停止</button>
-            </div>
-            <div class="terminal-tabs" id="terminalTabs"></div>
-            <pre class="terminal-output" id="terminalOutput" aria-live="polite" data-i18n="ui.54">点击“新建”启动终端。</pre>
-            <div class="terminal-command-row">
-              <textarea id="terminalCommand" rows="2" placeholder="输入命令，Ctrl+Enter 执行" data-i18n-placeholder="ui.p4"></textarea>
-              <button type="button" id="terminalRunBtn" data-i18n="ui.55">运行</button>
-            </div>
-          </section>
-          <section class="ide-workspace" id="idePanel" style="display:none;" aria-label="IDE"></section>
-          <div class="files-preview" id="filesPreview" style="display:none;">
-            <div class="files-preview-header">
-              <span class="files-preview-name" id="filesPreviewName"></span>
-              <button type="button" class="files-icon-btn ui-icon-button" id="filesPreviewClose" title="关闭预览" data-i18n-title="tip.closePreview" aria-label="关闭预览" data-i18n-aria="tip.closePreview"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-close"/></svg></button>
-            </div>
-            <pre class="files-preview-body" id="filesPreviewBody"></pre>
-          </div>
-        </aside>
-        <div class="files-context-menu" id="filesContextMenu" style="display:none;">
-          <button type="button" class="files-context-item" data-action="delete"><svg class="ui-icon" aria-hidden="true"><use href="#ui-trash"/></svg><span data-i18n="ui.56">删除</span></button>
-          <button type="button" class="files-context-item" data-action="copy"><svg class="ui-icon" aria-hidden="true"><use href="#ui-copy"/></svg><span data-i18n="ui.57">复制</span></button>
-          <button type="button" class="files-context-item" data-action="copy-path"><svg class="ui-icon" aria-hidden="true"><use href="#ui-link"/></svg><span data-i18n="ui.58">复制路径</span></button>
-        </div>
       </div>
     </div>
 
@@ -817,8 +769,16 @@
                 <input type="text" id="profileEditorModel" placeholder="claude-sonnet-4-20250514">
                 <button type="button" class="btn-secondary btn-sm" id="fetchModelsBtn" data-ui-action="fetchModels" data-i18n="ui.99">获取模型</button>
               </div>
-              <select id="profileEditorModelSelect" class="model-pick-select" style="display:none;margin-top:6px;" data-ui-change="select-profile-model"></select>
-              <span class="setting-hint" id="fetchModelsHint"></span>
+              <details id="profileEditorModelSelect" class="profile-model-picker" hidden>
+                <summary><span data-i18n="model.chooseModel">选择模型（可多选）</span><span id="profileModelCount" aria-live="polite"></span></summary>
+                <div class="profile-model-tools">
+                  <input id="profileModelFilter" type="search" autocomplete="off" placeholder="搜索模型 ID" aria-label="搜索模型 ID" data-i18n-placeholder="model.filterIds" data-i18n-aria="model.filterIds">
+                  <button type="button" id="profileModelClear" data-i18n="model.clearPicks">清空选择</button>
+                </div>
+                <div id="profileModelOptions" role="group" aria-label="选择模型（可多选）" data-i18n-aria="model.chooseModel"></div>
+                <span class="setting-hint" id="profileModelNoMatches" data-i18n="model.noMatches" hidden>没有匹配的模型</span>
+              </details>
+              <span class="setting-hint" id="fetchModelsHint" role="status"></span>
             </div>
               </section>
               <section class="editor-section">
@@ -859,6 +819,11 @@
               </select>
               <span class="setting-hint" id="profileEditorApiModeHint" data-i18n="ui.114">Responses 使用独立的消息、工具和流式事件协议；仅在端点实际支持时选择。</span>
             </div>
+            <div class="setting-group">
+              <label for="profileEditorProxy">网络代理（全局，所有配置共用）</label>
+              <input type="text" id="profileEditorProxy" maxlength="300" autocomplete="off" spellcheck="false" placeholder="留空直连；system 跟随系统代理；或 127.0.0.1:7897">
+              <span class="setting-hint">模型 API 的出站代理。部分中转域名会被本机网络在 TLS 握手阶段重置（read ECONNRESET），iExA 会先自动走直连兜底，仍然失败时填上代理即可。本地回环地址永远直连。</span>
+            </div>
               </section>
               <section class="editor-section">
                 <h4 data-i18n="ui.115">高级</h4>
@@ -880,7 +845,7 @@
             </div>
             <div class="profile-editor-actions">
               <button class="btn-secondary" data-ui-action="hideProfileEditor" data-i18n="ui.119">取消</button>
-              <button class="btn-primary" data-ui-action="saveProfile" data-i18n="ui.120">保存</button>
+              <button type="button" class="btn-primary" id="profileEditorSave" data-ui-action="saveProfile" data-i18n="ui.120">保存</button>
             </div>
           </div>
         </div>
@@ -1063,14 +1028,14 @@ version: 1.0.0
         <section class="soul-preview" aria-label="灵魂身份预览" data-i18n-aria="tip.soulPreview">
           <div class="soul-preview-icon"><svg class="ui-icon" aria-hidden="true"><use href="#ui-brain"/></svg></div>
           <div>
-            <strong id="soulPreviewName">iExA</strong>
+            <strong id="soulPreviewName">（未设置）</strong>
             <p id="soulPreviewStyle" data-i18n="ui.156">未设置风格</p>
           </div>
         </section>
         <div class="soul-grid">
           <div class="setting-group">
             <label for="soulName" data-i18n="ui.147">名称</label>
-            <input type="text" id="soulName" maxlength="100" placeholder="例如：iExA" data-i18n-placeholder="ui.p18">
+            <input type="text" id="soulName" maxlength="100" placeholder="可留空" data-i18n-placeholder="ui.p18">
           </div>
           <div class="setting-group">
             <label for="soulLanguage" data-i18n="ui.157">语言偏好</label>
@@ -1324,6 +1289,7 @@ version: 1.0.0
 
         <div class="appearance-grid">
           <div class="appearance-column">
+            <div class="appearance-stack">
             <section class="appearance-card" aria-labelledby="appearanceDisplayTitle">
               <div class="appearance-card-head">
                 <h3 id="appearanceDisplayTitle" data-i18n="ui.233">显示</h3>
@@ -1340,8 +1306,8 @@ version: 1.0.0
               <p class="appearance-help" id="themeHelp" data-i18n="ui.300">「自动」跟随 Windows 的深浅色设置，系统切换时立即生效。</p>
               <div class="appearance-field">
                 <div class="appearance-field-head"><label for="uiFontScale" data-i18n="ui.238">字体大小</label><output id="uiFontScaleValue" for="uiFontScale">100%</output></div>
-                <input id="uiFontScale" type="range" min="100" max="180" step="10" value="100" aria-describedby="uiFontScaleHelp">
-                <p class="appearance-help" id="uiFontScaleHelp" data-i18n="ui.239">放大聊天正文、侧栏与设置文字，不改变图标。</p>
+                <input id="uiFontScale" type="range" min="100" max="144" step="1" value="100" aria-describedby="uiFontScaleHelp">
+                <p class="appearance-help" id="uiFontScaleHelp" data-i18n="ui.239">默认 100%。放大文字时，桌面侧栏、工具栏与输入框会跟随调整。</p>
               </div>
               <div class="appearance-field">
                 <div class="appearance-field-head"><label for="uiIconScale" data-i18n="ui.240">图标大小</label><output id="uiIconScaleValue" for="uiIconScale">100%</output></div>
@@ -1351,28 +1317,6 @@ version: 1.0.0
               <div class="appearance-inline-actions">
                 <button type="button" class="appearance-quiet-btn" id="uiScaleReset" data-i18n="ui.242">恢复默认字号</button>
               </div>
-            </section>
-
-            <section class="appearance-card" aria-labelledby="appearanceNoticeTitle">
-              <div class="appearance-card-head">
-                <h3 id="appearanceNoticeTitle" data-i18n="notice.settings">通知</h3>
-              </div>
-              <label class="appearance-switch" for="noticeEnabledToggle">
-                <span class="appearance-switch-title" id="noticeEnabledLabel" data-i18n="notice.enabled">显示通知卡片</span>
-                <span class="appearance-switch-control">
-                  <input id="noticeEnabledToggle" type="checkbox" role="switch" checked aria-labelledby="noticeEnabledLabel" aria-controls="noticeThemeSeg">
-                  <span aria-hidden="true"></span>
-                </span>
-              </label>
-              <div class="appearance-row">
-                <span class="appearance-row-label" id="noticeThemeLabel" data-i18n="notice.theme">通知配色</span>
-                <div class="appearance-seg" id="noticeThemeSeg" role="group" aria-labelledby="noticeThemeLabel" aria-describedby="noticeThemeHelp">
-                  <button type="button" data-notice-theme-set="auto" aria-pressed="true" data-i18n="ui.298">自动</button>
-                  <button type="button" data-notice-theme-set="light" aria-pressed="false" data-i18n="ui.236">浅色</button>
-                  <button type="button" data-notice-theme-set="dark" aria-pressed="false" data-i18n="ui.237">深色</button>
-                </div>
-              </div>
-              <p class="appearance-help" id="noticeThemeHelp" data-i18n="notice.themeHelp">通知配色不改变主界面主题。</p>
             </section>
 
             <section class="appearance-card" aria-labelledby="appearanceMotionTitle">
@@ -1399,94 +1343,47 @@ version: 1.0.0
               </label>
             </section>
 
-            <section class="appearance-card appearance-skin-card" aria-labelledby="appearanceSkinTitle">
+            </div>
+            <div class="appearance-stack">
+            <section class="appearance-card" aria-labelledby="appearanceNoticeTitle">
               <div class="appearance-card-head">
-                <h3 id="appearanceSkinTitle" data-i18n="ui.252">皮肤</h3>
-                <p data-i18n="ui.253">整套配色与圆角。选一个起点，再按你的喜好微调。</p>
+                <h3 id="appearanceNoticeTitle" data-i18n="notice.settings">通知</h3>
               </div>
-              <div class="appearance-skin-grid" id="skinGrid" role="group" aria-label="皮肤预设" data-i18n-aria="tip.skinPreset"></div>
-
-              <div class="appearance-skin-editor" id="skinEditor">
-                <div class="appearance-editor-head">
-                  <h4 data-i18n="ui.254">配色</h4>
-                  <span class="appearance-editor-mode" id="skinEditorMode" data-i18n="ui.255">正在编辑浅色配色</span>
-                </div>
-                <div class="appearance-swatches">
-                  <label class="appearance-swatch" for="skinAccent">
-                    <span class="appearance-swatch-label">强调色<small data-i18n="ui.256">按钮、链接、进度</small></span>
-                    <span class="appearance-swatch-control">
-                      <input type="color" id="skinAccent" value="#6c63ff" aria-label="强调色" data-i18n-aria="tip.accentColor">
-                      <input type="text" id="skinAccentHex" class="appearance-hex" value="#6c63ff" spellcheck="false" aria-label="强调色十六进制值" data-i18n-aria="tip.accentHex">
-                    </span>
-                  </label>
-                  <label class="appearance-swatch" for="skinCanvas">
-                    <span class="appearance-swatch-label">画布<small data-i18n="ui.257">页面底色</small></span>
-                    <span class="appearance-swatch-control">
-                      <input type="color" id="skinCanvas" value="#f1ecec" aria-label="画布颜色" data-i18n-aria="tip.canvasColor">
-                      <input type="text" id="skinCanvasHex" class="appearance-hex" value="#f1ecec" spellcheck="false" aria-label="画布十六进制值" data-i18n-aria="tip.canvasHex">
-                    </span>
-                  </label>
-                  <label class="appearance-swatch" for="skinSurface">
-                    <span class="appearance-swatch-label">面板<small data-i18n="ui.258">卡片与输入框</small></span>
-                    <span class="appearance-swatch-control">
-                      <input type="color" id="skinSurface" value="#faf7f7" aria-label="面板颜色" data-i18n-aria="tip.panelColor">
-                      <input type="text" id="skinSurfaceHex" class="appearance-hex" value="#faf7f7" spellcheck="false" aria-label="面板十六进制值" data-i18n-aria="tip.panelHex">
-                    </span>
-                  </label>
-                </div>
-                <div class="appearance-field appearance-radius-field">
-                  <div class="appearance-field-head"><label for="skinRadius" data-i18n="ui.259">圆角</label><output id="skinRadiusValue" for="skinRadius">12px</output></div>
-                  <input id="skinRadius" type="range" min="6" max="20" step="1" value="12">
-                </div>
-                <div class="appearance-editor-actions">
-                  <button type="button" class="appearance-quiet-btn" id="skinExport" data-i18n="ui.260">导出皮肤</button>
-                  <button type="button" class="appearance-quiet-btn" id="skinImport" data-i18n="ui.261">导入皮肤</button>
-                  <button type="button" class="appearance-quiet-btn" id="skinReset" data-i18n="ui.262">恢复本模式配色</button>
-                  <input type="file" id="skinImportFile" accept="application/json,.json" hidden>
+              <label class="appearance-switch" for="noticeEnabledToggle">
+                <span class="appearance-switch-title" id="noticeEnabledLabel" data-i18n="notice.enabled">显示通知卡片</span>
+                <span class="appearance-switch-control">
+                  <input id="noticeEnabledToggle" type="checkbox" role="switch" checked aria-labelledby="noticeEnabledLabel" aria-controls="noticeThemeSeg">
+                  <span aria-hidden="true"></span>
+                </span>
+              </label>
+              <div class="appearance-row">
+                <span class="appearance-row-label" id="noticeThemeLabel" data-i18n="notice.theme">通知配色</span>
+                <div class="appearance-seg" id="noticeThemeSeg" role="group" aria-labelledby="noticeThemeLabel" aria-describedby="noticeThemeHelp">
+                  <button type="button" data-notice-theme-set="auto" aria-pressed="true" data-i18n="ui.298">自动</button>
+                  <button type="button" data-notice-theme-set="light" aria-pressed="false" data-i18n="ui.236">浅色</button>
+                  <button type="button" data-notice-theme-set="dark" aria-pressed="false" data-i18n="ui.237">深色</button>
                 </div>
               </div>
+              <p class="appearance-help" id="noticeThemeHelp" data-i18n="notice.themeHelp">通知配色不改变主界面主题。</p>
+            </section>
 
-              <div class="appearance-accent-row" id="accentPresetRow">
-                <span class="appearance-row-label" data-i18n="ui.263">强调色</span>
-                <div class="accent-picker" id="accentPicker"></div>
+            <section class="appearance-card" aria-labelledby="appearanceAccentTitle">
+              <div class="appearance-card-head">
+                <h3 id="appearanceAccentTitle" data-i18n="ui.263">强调色</h3>
+                <p data-i18n="ui.256">按钮、链接、进度</p>
+              </div>
+              <div class="appearance-accents">
+                <div class="accent-picker" id="accentPicker" role="group" aria-labelledby="appearanceAccentTitle"></div>
+                <div class="appearance-accent-custom">
+                  <input type="color" id="skinAccent" aria-label="强调色" data-i18n-aria="tip.accentColor">
+                  <input type="text" id="skinAccentHex" class="appearance-hex" spellcheck="false" maxlength="7" autocomplete="off" aria-label="强调色十六进制值" data-i18n-aria="tip.accentHex">
+                </div>
               </div>
             </section>
+            </div>
           </div>
 
-          <aside class="appearance-preview" aria-label="外观实时预览" data-i18n-aria="tip.livePreview">
-            <div class="appearance-preview-head">
-              <span data-i18n="ui.264">实时预览</span>
-              <span class="appearance-saved" id="appearanceSaved" role="status" hidden data-i18n="ui.265">已保存</span>
-            </div>
-            <div class="appearance-preview-window">
-              <div class="preview-chrome" aria-hidden="true"><i></i><i></i><i></i></div>
-              <div class="preview-body">
-                <div class="preview-user" data-i18n="ui.266">把登录页的错误提示改成行内显示</div>
-                <div class="preview-answer" data-i18n="ui.267">已改好，错误信息现在跟随输入框出现。</div>
-                <div class="preview-tool">
-                  <svg class="ui-icon" aria-hidden="true"><use href="#ui-file"/></svg>
-                  <span>file_edit</span>
-                  <em data-i18n="ui.268">已完成</em>
-                </div>
-                <div class="preview-plan">
-                  <div class="preview-plan-head">
-                    <b data-i18n="ui.269">任务计划</b>
-                    <span class="preview-rail" aria-hidden="true"><i class="is-done"></i><i class="is-done"></i><i class="is-active"></i></span>
-                    <span class="preview-count">2/3</span>
-                  </div>
-                  <div class="preview-plan-row is-done" data-i18n="ui.270">调整错误提示位置</div>
-                  <div class="preview-plan-row is-done" data-i18n="ui.271">补充输入校验</div>
-                  <div class="preview-plan-row is-active"><i class="preview-spin" aria-hidden="true"></i>回归测试</div>
-                </div>
-                <div class="preview-composer">
-                  <span data-i18n="ui.272">描述任务…</span>
-                  <i class="preview-send" aria-hidden="true"></i>
-                </div>
-              </div>
-            </div>
-            <div class="appearance-contrast" id="contrastReport"></div>
-            <p class="appearance-preview-note" data-i18n="ui.273">预览使用当前皮肤与字号，不产生任何真实对话。</p>
-          </aside>
+          <div class="appearance-saved" id="appearanceSaved" role="status" hidden data-i18n="ui.265">已保存</div>
         </div>
       </div>
     </div>
@@ -1518,6 +1415,65 @@ version: 1.0.0
     </div>
   </main>
 </div>
+
+<dialog class="workspace-dialog" id="projectDialog" aria-labelledby="filesPanelTitle">
+  <section class="files-panel" id="filesPanel">
+    <header class="files-panel-header">
+      <div class="files-panel-title">
+        <svg class="ui-icon" aria-hidden="true"><use href="#ui-folder"/></svg><span id="filesPanelTitle" data-i18n="ui.43">项目</span>
+        <div class="files-panel-actions">
+          <button type="button" class="files-icon-btn ui-icon-button" id="filesOpenBtn" title="打开项目文件夹" data-i18n-title="tip.openProjectFolder" aria-label="打开项目文件夹" data-i18n-aria="tip.openProjectFolder"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-folder-plus"/></svg></button>
+          <button type="button" class="files-icon-btn ui-icon-button" id="filesRefreshBtn" title="刷新项目文件" data-i18n-title="tip.refreshFiles" style="display:none;" aria-label="刷新项目文件" data-i18n-aria="tip.refreshFiles"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-refresh"/></svg></button>
+          <button type="button" class="files-icon-btn ui-icon-button" id="filesCloseProjectBtn" title="关闭项目" data-i18n-title="tip.closeProject" style="display:none;" aria-label="关闭项目" data-i18n-aria="tip.closeProject"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-eject"/></svg></button>
+          <button type="button" class="files-icon-btn ui-icon-button workspace-close" id="projectDialogClose" title="关闭" data-i18n-title="tip.close" aria-label="关闭" data-i18n-aria="tip.close"><svg class="ui-icon" aria-hidden="true"><use href="#ui-close"/></svg></button>
+        </div>
+      </div>
+      <label class="workspace-search-box">
+        <svg class="ui-icon" aria-hidden="true"><use href="#ui-search"/></svg>
+        <input id="workspaceSearchInput" type="search" aria-label="项目搜索" data-i18n-aria="tip.projectSearch" placeholder="搜索项目内容（至少 2 个字符）" data-i18n-placeholder="ui.p3" autocomplete="off" disabled>
+      </label>
+      <div class="files-crumb" id="filesCrumb" style="display:none;"></div>
+    </header>
+    <div class="project-content">
+      <div class="files-list" id="filesList">
+        <div class="files-empty-state" id="filesEmptyState">
+          <div class="files-empty-icon"><svg class="ui-icon" aria-hidden="true"><use href="#ui-folder"/></svg></div>
+          <p data-i18n="ui.48">尚未打开项目</p>
+          <p class="files-empty-hint" data-i18n="ui.49">打开一个文件夹后，这里会显示项目文件</p>
+          <button type="button" class="btn-primary btn-sm" id="filesOpenBtnMain" data-i18n="ui.6">打开项目</button>
+          <div class="files-recent" id="filesRecent" style="display:none;"></div>
+        </div>
+      </div>
+      <div class="workspace-search-results" id="workspaceSearchResults" aria-live="polite" hidden></div>
+      <div class="files-preview" id="filesPreview" style="display:none;"></div>
+      <template id="filePreviewTemplate">
+        <div class="files-preview-header">
+            <span class="files-preview-name" id="filesPreviewName"></span>
+            <button type="button" class="files-icon-btn ui-icon-button" id="filesPreviewClose" title="关闭预览" data-i18n-title="tip.closePreview" aria-label="关闭预览" data-i18n-aria="tip.closePreview"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#ui-close"/></svg></button>
+          </div>
+          <pre class="files-preview-body" id="filesPreviewBody"></pre>
+      </template>
+    </div>
+    <div class="files-context-menu" id="filesContextMenu" style="display:none;">
+      <button type="button" class="files-context-item" data-action="delete"><svg class="ui-icon" aria-hidden="true"><use href="#ui-trash"/></svg><span data-i18n="ui.56">删除</span></button>
+      <button type="button" class="files-context-item" data-action="copy"><svg class="ui-icon" aria-hidden="true"><use href="#ui-copy"/></svg><span data-i18n="ui.57">复制</span></button>
+      <button type="button" class="files-context-item" data-action="copy-path"><svg class="ui-icon" aria-hidden="true"><use href="#ui-link"/></svg><span data-i18n="ui.58">复制路径</span></button>
+    </div>
+  </section>
+</dialog>
+
+<dialog class="workspace-dialog" id="terminalDialog" aria-labelledby="terminalDialogTitle">
+  <div class="terminal-card">
+    <header class="files-panel-title">
+      <svg class="ui-icon" aria-hidden="true"><use href="#ui-terminal"/></svg><span id="terminalDialogTitle">PowerShell</span>
+      <button type="button" class="files-icon-btn ui-icon-button workspace-close" id="terminalDialogClose" title="关闭" data-i18n-title="tip.close" aria-label="关闭" data-i18n-aria="tip.close"><svg class="ui-icon" aria-hidden="true"><use href="#ui-close"/></svg></button>
+    </header>
+    <section class="workbench-panel terminal-panel" id="terminalPanel" aria-label="项目终端" data-i18n-aria="tip.projectTerminal">
+      <div id="terminalOutput" class="terminal-output"></div>
+      <div id="terminalStatus" role="status" hidden></div>
+    </section>
+  </div>
+</dialog>
 
 <div class="command-palette" id="commandPalette" hidden role="dialog" aria-modal="true" aria-label="命令面板" data-i18n-aria="tip.commandPalette">
   <div class="command-palette-panel">
@@ -1646,6 +1602,7 @@ version: 1.0.0
 <script src="services/I18nUi.js"></script>
 <script src="services/I18nUiPanels.js"></script>
 <script src="services/I18n.js"></script>
+<script src="services/Motion.js"></script>
 <script src="services/ComposerMenus.js"></script>
 <script src="services/NonDisplay.js"></script>
 <script src="services/NaturalChatUI.js"></script>
@@ -1680,18 +1637,15 @@ version: 1.0.0
 <script src="services/ComposerDock.js"></script>
 <script src="services/PlanDock.js"></script>
 <script src="services/QueueDock.js"></script>
+<script src="vendor/xterm.js"></script>
+<script src="vendor/xterm-addon-fit.js"></script>
 <script src="services/TerminalPanel.js"></script>
 <script src="services/McpPanel.js"></script>
 <script src="services/PluginPanel.js"></script>
 <script src="services/PluginMarket.js"></script>
 <script src="services/CodePreview.js"></script>
+<script src="services/ProjectFileIcons.js"></script>
 <script src="services/FilesPanel.js"></script>
-<script src="services/IDEAgent.js"></script>
-<script src="services/IDEFileIcons.js"></script>
-<script src="services/IDEChanges.js"></script>
-<script src="services/IDELanguageService.js"></script>
-<script src="services/IDEWorkspace.js"></script>
-<script src="services/HeroWorkspace.js"></script>
 <script src="services/SkillsPanel.js"></script>
 <script src="services/TextContextMenu.js"></script>
 <script src="services/ScheduledTasksView.js"></script>
@@ -1716,6 +1670,7 @@ version: 1.0.0
 <script src="services/DataCard.js"></script>
 <script src="services/DocumentEditor.js"></script>
 <script src="services/BotsView.js"></script>
+<script src="services/Sidebar.js"></script>
 <script src="app.js"></script>
 <script src="services/WorkbenchShell.js"></script>
 <script src="services/WindowChrome.js"></script>

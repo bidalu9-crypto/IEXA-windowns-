@@ -42,12 +42,12 @@ function queueStreamUpdate(event, data, turnToken) {
   }
   if (!pending) {
     pending = { turnToken, events: [] };
-    // Paint on the frame after a short delay. The 32ms wait lets several deltas
-    // coalesce, which is what keeps the text flowing smoothly instead of being
-    // repainted on every token.
+    // Give single-character reasoning packets a little longer to form a
+    // phrase. The first packet starts the clock; later ones never reset it.
+    const delay = event === 'thinking' && data.content?.length < 6 && !window.IexaMotion?.reduced() ? 80 : 32;
     pending.timer = setTimeout(() => {
       pending.frame = requestAnimationFrame(() => flushStreamUpdates(sessionId));
-    }, 32);
+    }, delay);
     // Hard fallback. Animation frames are suspended while the window is occluded,
     // minimised or behind a fullscreen app, and a suspended frame means the queue
     // never drains - the reply then lands in one block when the turn ends. This
@@ -140,11 +140,6 @@ function handleSSEEvent(raw, turnToken) {
         break;
       }
       case 'tool_result':
-        // Synchronize even if this conversation's tool card is not mounted.
-        // The IDE reads the full disk file; fileChange.after is only a preview.
-        if (data.success && data.fileChange) {
-          try { Promise.resolve(window.IexaIDE?.onFileChange?.(data.fileChange)).catch(() => {}); } catch { /* IDE lifecycle is independent from chat rendering. */ }
-        }
         handleToolResult(data.id, data.output, data.success, data.todos, data.fileChange, data.imageData, data.imageMimeType, data.artifacts, data.executionStatus, data.durationMs, data.pluginUI, data.metadata);
         break;
       case 'context':
@@ -425,6 +420,21 @@ function handleTextDelta(fullText) {
   window.IexaToolRail?.collapseActive?.();
   const previous = String(currentAssistantMsg._assistantText || '');
   const value = String(fullText || '');
+  if (value !== previous && previous.startsWith(value)) {
+    // A retry rolls back to a known prefix. Preserve finished paragraphs and
+    // their positions relative to tools; discard only the withdrawn suffix.
+    for (const node of [...currentAssistantMsg.children]) {
+      if (!node.matches('.message-content')) continue;
+      const start = node._textStart || 0;
+      if (start >= value.length) node.remove();
+      else if (node._markdownSource !== undefined && start + node._markdownSource.length > value.length) {
+        renderMarkdownContent(node, value.slice(start), true);
+      }
+    }
+    currentAssistantMsg._assistantText = value;
+    scrollToBottom(false, followLatest);
+    return;
+  }
   const contentEl = ensureAnswerContentEl();
   if (!value.startsWith(previous)) {
     // A gateway replaced its cumulative text. Keep the new text intact and
@@ -438,6 +448,7 @@ function handleTextDelta(fullText) {
   if (window.IexaNonDisplay) {
     currentAssistantMsg.classList.toggle('is-filtered-out', window.IexaNonDisplay.isEmpty(value));
   }
+  const arriving = !contentEl.classList.contains('streaming-markdown');
   contentEl.classList.add('streaming-markdown');
   renderMarkdownContent(contentEl, value.slice(contentEl._textStart || 0));
   // Hide empty preamble bubbles
@@ -448,6 +459,7 @@ function handleTextDelta(fullText) {
     }
     if (!(node.textContent || '').trim()) node.style.display = 'none';
   });
+  if (arriving) window.IexaChatPresentation?.enter?.(contentEl);
   scrollToBottom(false, followLatest);
 }
 
@@ -490,11 +502,14 @@ function restoreTranscriptOrder(element, message) {
   return window.IexaTranscriptView.restore(element, message, {
     text(text, item) {
       const content = document.createElement('div'); content.className = 'message-content'; content._textStart = item.start;
+      // Keep the boundary for a resumed stream without giving a whitespace-only
+      // delta its own visible row in the restored transcript.
+      if (!text.trim()) content.style.display = 'none';
       renderMarkdownContent(content, text, true); return content;
     },
     thinking(text, item) {
       const block = document.createElement('details'); block.className = 'thinking-block is-complete';
-      const level = normalizeThinkingLevel(message.thinkingLevel || currentThinkingLevel); block.dataset.thinkingLevel = level; block._reasoning = text;
+      const level = thinkingLevelForDisplay(message.thinkingLevel || currentThinkingLevel); block.dataset.thinkingLevel = level; block._reasoning = text;
       block.innerHTML = `<summary>${uiIcon('brain')}<span class="thinking-title">${IexaI18n.t('msg.thinking')}</span><span class="thinking-effort">${escapeHtml(thinkingEffortLabelFor(level))}</span><span class="thinking-token-count"></span><span class="thinking-chevron" aria-hidden="true"></span></summary><pre class="thinking-content"></pre>`;
       window.IexaChatActivity.prepareThinking(block); updateThinkingTokenCount(block, text); setPagedText(block.querySelector('.thinking-content'), text);
       if (Number.isSafeInteger(item.durationMs)) {
@@ -553,6 +568,10 @@ function finishThinkingBlock(thinkBlock) {
   // Live reasoning reads open; once it is history it folds back unless the
   // user opened or closed it by hand.
   if (thinkBlock.dataset.userToggled !== 'true') thinkBlock.open = false;
+  // A tool or answer can arrive in the same frame as the last delta. Such
+  // spans have no animationcancel event yet and would replay on reopening.
+  const content = thinkBlock.querySelector('.thinking-content');
+  if (!thinkBlock.open && content?.childElementCount) content.textContent = content.textContent;
   thinkBlock.classList.add('is-complete');
   const title = thinkBlock.querySelector('.thinking-title');
   const effort = thinkBlock.querySelector('.thinking-effort');
@@ -571,19 +590,86 @@ function initializeThinkingAutoScroll(content) {
   if (!content || content.dataset.autoScrollBound === 'true') return;
   content.dataset.autoScrollBound = 'true';
   content.dataset.followLatest = 'true';
+  // Closing <details> can hide a reveal before its animation starts. There
+  // is then no animationcancel event to flatten those spans on our behalf.
+  const block = content.closest('details.thinking-block');
+  block?.addEventListener('toggle', () => {
+    if (!block.open && content.childElementCount && !window.IexaChatPresentation?.hasSelection?.(content)) {
+      content.textContent = content.textContent;
+    }
+  });
   content.addEventListener('scroll', () => {
+    // During a glide we can be many lines from the bottom. Only a change
+    // outside the animation tells us that the reader moved the viewport.
+    if (content.scrollTop === content._thinkingScrollTop || !content.clientHeight || !content.parentElement?.open) return;
+    delete content._thinkingScrollTop;
     const distance = content.scrollHeight - content.scrollTop - content.clientHeight;
-    content.dataset.followLatest = distance <= 24 ? 'true' : 'false';
+    content.dataset.followLatest = distance <= 2 ? 'true' : 'false';
   }, { passive: true });
 }
 
-function scrollThinkingToLatest(content) {
-  if (!content || content.dataset.followLatest === 'false') return;
-  // Text layout can finish after the current event. Repeat once on the next
-  // frame so wrapped reasoning lines also remain pinned to the latest line.
-  requestAnimationFrame(() => {
-    if (content.dataset.followLatest !== 'false') content.scrollTop = content.scrollHeight;
-  });
+function scrollThinkingToLatest(content, beforeHeight) {
+  // One moving target per block. Additional deltas update scrollHeight
+  // directly, without starting another animation or resetting its clock.
+  if (!content || content._thinkingFlow) return;
+  const visible = () => content.isConnected && content.parentElement?.open && !document.hidden
+    && !content.closest('.is-collapsed, .view:not(.active)') && (!content._pager || content._pager.next.disabled);
+  if (!visible()) return;
+  const motion = window.IexaMotion;
+  const height = content.clientHeight;
+  let growing = beforeHeight > 0 && beforeHeight < height;
+  if (!height || (!growing && content.scrollHeight - height - content.scrollTop <= 1)) return;
+  const move = top => {
+    content.scrollTop = top;
+    content._thinkingScrollTop = content.scrollTop; // actual value after zoom and pixel rounding
+  };
+  if (!motion || motion.reduced()) {
+    move(content.scrollHeight);
+    return;
+  }
+  const limit = growing ? parseFloat(getComputedStyle(content).maxHeight) || Infinity : height;
+  let size = beforeHeight, top = content.scrollTop, lastTime = null;
+  if (growing) {
+    content.classList.toggle('is-growing', content.scrollHeight <= limit);
+    content.style.height = size + 'px';
+  }
+  const releaseHeight = () => {
+    content.classList.remove('is-growing');
+    content.style.height = '';
+    growing = false;
+  };
+  const advance = now => {
+    if (!visible()) {
+      if (growing) releaseHeight();
+      delete content._thinkingFlow;
+      return;
+    }
+    const dt = lastTime === null ? 16 : Math.max(0, now - lastTime);
+    lastTime = now;
+    const fraction = motion.reduced() ? 1 : 1 - Math.exp(-dt / 78);
+    const extent = content.scrollHeight;
+    const target = growing ? Math.min(limit, extent) : content.clientHeight;
+    const bottom = Math.max(0, extent - target);
+    const follow = content.dataset.followLatest !== 'false' && !window.IexaChatPresentation?.hasSelection?.(content);
+    if (growing) {
+      size = motion.lerp(size, target, fraction);
+      // Restore native scrolling as soon as the text overflows the final
+      // viewport. A continuous stream may never pause between individual lines.
+      if (bottom > 0) content.classList.remove('is-growing');
+      if (Math.abs(target - size) < .7) releaseHeight();
+      else content.style.height = size + 'px';
+      // Give back the transcript's temporary bottom padding as the pre grows.
+      scrollToBottom();
+    }
+    if (follow && bottom > 0) {
+      top = motion.lerp(top, bottom, fraction);
+      if (Math.abs(bottom - top) < .7) top = bottom;
+      move(!growing && top === bottom ? extent : top);
+    }
+    if (growing || (follow && bottom > 0 && top !== bottom)) content._thinkingFlow = requestAnimationFrame(advance);
+    else delete content._thinkingFlow;
+  };
+  content._thinkingFlow = requestAnimationFrame(advance);
 }
 
 function handleThinkingDelta(text) {
@@ -634,8 +720,17 @@ function handleThinkingDelta(text) {
   const content = thinkBlock.querySelector('.thinking-content');
   if (content) {
     initializeThinkingAutoScroll(content);
-    setPagedText(content, total, { followLatest: true });
-    scrollThinkingToLatest(content);
+    // Do not replace the selected page, even when a delta crosses a page boundary.
+    const followLatest = content.dataset.followLatest !== 'false' &&
+      (!content._pager || content._pager.next.disabled) &&
+      !window.IexaChatPresentation?.hasSelection?.(content);
+    const beforeHeight = followLatest && thinkBlock.open && content.isConnected && !document.hidden && !content._thinkingFlow
+      ? content.clientHeight : 0;
+    setPagedText(content, total, {
+      followLatest,
+      append: window.IexaChatPresentation?.appendThinking,
+    });
+    if (followLatest) scrollThinkingToLatest(content, beforeHeight);
   }
   scrollToBottom();
 }

@@ -670,20 +670,11 @@ html[data-motion="reduced"] .appearance-switch-control span::after { transition:
 
 /* ===== Adjustable desktop panels ===== */
 :root {
-  --sidebar-width: 240px;
-  --files-panel-width: 300px;
-}
-
-.sidebar {
-  width: var(--sidebar-width);
+  --sidebar-width: 315px;
 }
 
 .main {
   min-width: 0;
-}
-
-.files-panel {
-  width: var(--files-panel-width);
 }
 
 .panel-resizer {
@@ -715,6 +706,9 @@ html[data-motion="reduced"] .appearance-switch-control span::after { transition:
   background: var(--border-strong);
   transition: background-color 0.15s, width 0.15s, left 0.15s;
 }
+
+/* Modal overlays must sit above the panel drag gutter. */
+#profileEditorOverlay ~ * { position: relative; z-index: 0; }
 
 .panel-resizer:hover::before,
 .panel-resizer:focus-visible::before,

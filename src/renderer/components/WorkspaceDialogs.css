@@ -1,0 +1,182 @@
+/* Both tools live outside .app: desktop zoom and sidebars never resize the modal. */
+.workspace-dialog {
+  --card-inset: clamp(14px, 2vw, 24px);
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  margin: auto;
+  padding: 0;
+  width: min(760px, calc(100vw - 40px));
+  height: min(630px, calc(100dvh - 76px));
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 20px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: 0 24px 80px #0004, 0 4px 16px #0002;
+  -webkit-app-region: no-drag;
+}
+.workspace-dialog::backdrop { background: rgb(10 10 16 / 35%); backdrop-filter: blur(4px); }
+[data-theme="dark"] .workspace-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.workspace-dialog[open] { animation: workspace-card-in 170ms var(--motion-ease, ease-out); }
+@keyframes workspace-card-in {
+  from { opacity: 0; transform: translateY(6px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+html[data-motion="reduced"] .workspace-dialog[open] { animation: none; }
+.workspace-dialog :is(.files-panel, .terminal-card) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+}
+.workspace-dialog .files-panel-header {
+  padding: 16px var(--card-inset);
+  border-bottom: 1px solid var(--border);
+}
+.workbench-shell .workspace-dialog .files-panel-title {
+  justify-content: flex-start;
+  gap: 10px;
+  margin: 0;
+  font-size: calc(15px * var(--ui-font-scale, 1));
+  font-weight: 600;
+}
+.workspace-dialog .files-panel-title > svg { width: 20px; height: 20px; flex: none; color: var(--text-secondary); }
+.workspace-dialog .files-panel-title > span { flex: 1; }
+.workspace-dialog .files-icon-btn { width: 32px; height: 32px; border-radius: 9px; }
+.workspace-dialog .files-icon-btn:hover { background: var(--shell-hover); color: var(--text-primary); }
+.workspace-dialog .files-icon-btn .ui-icon { width: 18px; height: 18px; }
+.workspace-dialog #filesCloseProjectBtn { margin-right: 12px; }
+.workspace-dialog #filesCloseProjectBtn:hover { color: var(--error); }
+.workspace-dialog .workspace-close { background: var(--bg-secondary); }
+.workspace-dialog .workspace-search-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  margin-top: 14px;
+  padding: 0 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+}
+.workspace-dialog .workspace-search-box:focus-within {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text-muted) 12%, transparent);
+}
+.workspace-dialog .workspace-search-box:has(input:disabled) { display: none; }
+.workspace-dialog .workspace-search-box .ui-icon { flex: none; width: 17px; height: 17px; }
+.workbench-shell .workspace-search-box input[type="search"] {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 0;
+  color: var(--text-primary);
+  background: none;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  font: inherit;
+  font-size: calc(13px * var(--ui-font-scale, 1));
+}
+.workspace-dialog .files-crumb { margin: 10px 0 -6px; flex-wrap: nowrap; overflow-x: auto; }
+.workspace-dialog .files-crumb button { flex: none; max-width: 75%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#projectDialog [hidden] { display: none !important; }
+.project-content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.project-content > :is(.files-list, .workspace-search-results) {
+  min-width: 0;
+  padding: 10px calc(var(--card-inset) - 8px) 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.workspace-dialog .files-item { min-height: 40px; padding: 8px 10px; border-radius: 9px; }
+.workspace-dialog :is(.files-item, .workspace-search-result):hover { background: var(--shell-hover); }
+.workspace-dialog .files-item-name { min-width: 0; font-size: calc(13px * var(--ui-font-scale, 1)); }
+.workspace-dialog .files-item-meta { font-variant-numeric: tabular-nums; font-size: calc(11px * var(--ui-font-scale, 1)); }
+.project-file-icon { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.workspace-dialog .workspace-search-result { border: none; border-radius: 10px; padding: 12px; }
+.workspace-dialog .workspace-search-path { color: var(--text-primary); font-weight: 600; }
+.workspace-dialog .code-preview-row.search-match { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.workspace-dialog .code-preview-row.search-match .code-preview-line-number { color: var(--accent); }
+.workspace-dialog .files-empty-state { padding: 42px 12px 16px; }
+.workspace-dialog .files-empty-state p { margin: 0; }
+.workspace-dialog .files-empty-hint { max-width: 100%; }
+.workspace-dialog .files-empty-icon .ui-icon { width: 42px; height: 42px; }
+.workspace-dialog .files-recent { max-width: 460px; }
+.workspace-dialog .files-context-menu { position: absolute; box-shadow: var(--popover-shadow); }
+.workspace-dialog .files-preview {
+  min-width: 0;
+  flex: 0 0 62%;
+  border: 0;
+  border-left: 1px solid var(--border);
+}
+.workspace-dialog .files-preview-body { margin: 0; }
+.workspace-dialog .code-preview-lead { flex-direction: column; align-items: stretch; gap: 3px; }
+.workspace-dialog .code-preview-meta { overflow: hidden; text-overflow: ellipsis; }
+#terminalDialog { width: min(880px, calc(100vw - 40px)); height: min(590px, calc(100dvh - 76px)); }
+.terminal-card > header { padding: 14px var(--card-inset); border-bottom: 1px solid var(--border); }
+.terminal-card .terminal-panel {
+  --terminal-bg: #11151c;
+  position: relative;
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  padding: 14px var(--card-inset) 12px;
+  background: var(--terminal-bg);
+}
+.terminal-card .terminal-output {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  cursor: text;
+}
+/* Fill the gap below the last full terminal row with the same canvas color. */
+#terminalDialog .terminal-output,
+#terminalDialog .terminal-output .xterm,
+#terminalDialog .terminal-output .xterm-viewport,
+#terminalDialog .terminal-output .xterm-screen {
+  background-color: var(--terminal-bg);
+}
+.terminal-output .xterm { height: 100%; }
+.terminal-output .xterm-viewport { overscroll-behavior: contain; }
+.terminal-output .xterm-helper-textarea:focus-visible { outline: none; }
+#terminalStatus {
+  position: absolute;
+  inset: auto var(--card-inset) 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #232932;
+  color: #dde3eb;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+body[data-mobile-capability="chat"] :is(#shellTerminalBtn, #shellOpenProject) { display: none; }
+@media (max-width: 760px) {
+  .workspace-dialog, #terminalDialog {
+    width: calc(100vw - 20px);
+    height: min(740px, calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+    border-radius: 16px;
+  }
+  .workspace-dialog .files-panel-header { padding-block: 12px; }
+  .workbench-shell .workspace-dialog .files-panel-title { gap: 6px; }
+  .workspace-dialog #filesCloseProjectBtn { margin-right: 4px; }
+  .workspace-dialog .project-content:has(.files-preview[data-open="true"]) > :is(.files-list, .workspace-search-results) { display: none; }
+  .workspace-dialog .files-preview { flex-basis: 100%; border: none; }
+  .workspace-dialog .code-preview-actions { flex-wrap: wrap; max-width: 54%; }
+}
+@media (max-height: 440px) {
+  .workspace-dialog, #terminalDialog { height: calc(100dvh - 16px); }
+  .workspace-dialog .files-panel-header, .terminal-card > header { padding-block: 6px; }
+  .workspace-dialog .workspace-search-box { margin-top: 6px; min-height: 32px; }
+}

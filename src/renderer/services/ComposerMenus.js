@@ -1,24 +1,11 @@
-/* Composer model-bar popovers.
- *
- * The model, reasoning, context-capacity and permission controls each own a
- * small panel. Those panels were positioned relative to their own trigger, so a
- * short model name pulled every later control to the left and the widest panel
- * (context capacity) slid under the sidebar, cut off mid-way.
- *
- * Two rules are enforced here instead:
- *   1. A panel is fixed to the viewport and centred horizontally, clamped so it
- *      never touches a window edge no matter how narrow the trigger is.
- *   2. Only one panel may be open. Opening another closes the previous one,
- *      rather than stacking two menus over the same strip of screen.
- *
- * Placement is inline styling only, so the modules keep owning their own
- * display/aria state and nothing here has to know their internals.
- */
+/* One composer popover at a time. Desktop panels follow their buttons inside
+ * the chat column. On phones only the compact reasoning picker does so.
+ * Owners continue to manage display, focus and aria state. */
 (() => {
   'use strict';
 
   const EDGE = 12;   // never closer than this to a window edge
-  const GAP = 6;     // breathing room between the panel and the chat box border
+  const GAP = 6;
 
   /** Panel id -> the module function that closes it. */
   const OWNERS = {
@@ -28,9 +15,16 @@
     permissionModeMenu: 'setPermissionMenuOpen',
     checkpointPopover: 'setCheckpointOpen',
     proactiveModeMenu: 'setProactiveMenuOpen',
+    balancePopover: 'closeBalancePopover',
   };
 
-  let openPanel = null;   // { menu, triggerId }
+  let openPanel = null;
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(reposition) : null;
+
+  function stopTracking() {
+    observer?.disconnect();
+    openPanel = null;
+  }
 
   function menuOf(id) {
     return document.getElementById(id);
@@ -56,12 +50,33 @@
       if (id === keepId) continue;
       closePanel(id);
     }
-    if (keepId !== (openPanel && openPanel.menu.id)) openPanel = null;
+    if (openPanel && keepId !== openPanel.menu.id) stopTracking();
   }
 
-  function place(menu, triggerId, capPx) {
+  function buttonBounds(button) {
+    const rect = button?.getBoundingClientRect();
+    if (!rect?.width) return null;
+    // Click fires while the press scale is still unwinding around the centre.
+    // Recover the resting edges so release never nudges the panel sideways.
+    const press = parseFloat(getComputedStyle(button).scale) || 1;
+    const dx = rect.width * (1 / press - 1) / 2;
+    const dy = rect.height * (1 / press - 1) / 2;
+    return { left: rect.left - dx, right: rect.right + dx, top: rect.top - dy };
+  }
+
+  function place({ menu, trigger, column, capPx }) {
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;
+    const desktop = viewportWidth > 760 && document.body.dataset.mobileClient !== 'paired';
+    const picker = menu.id === 'thinkingLevelMenu';
+    const anchored = desktop || picker;
+    const anchor = anchored ? buttonBounds(trigger) : null;
+    const bounds = column?.getBoundingClientRect();
+    const borderTop = bounds?.width ? bounds.top : viewportHeight;
+    const centerX = bounds?.width ? bounds.left + bounds.width / 2 : viewportWidth / 2;
+    const inset = anchored && anchor && bounds?.width;
+    const leftEdge = inset ? Math.max(EDGE, bounds.left) : EDGE;
+    const rightEdge = desktop && inset ? Math.min(viewportWidth - EDGE, bounds.right) : viewportWidth - EDGE;
 
     menu.style.position = 'fixed';
     menu.style.right = 'auto';
@@ -72,7 +87,7 @@
     // 接管定位，那个位移就会把面板整体左移半个宽度，必须清掉。
     menu.style.transform = 'none';
     menu.style.boxSizing = 'border-box';
-    menu.style.maxWidth = `${Math.max(120, viewportWidth - EDGE * 2)}px`;
+    const scale = menu.currentCSSZoom || 1;
 
     // The chat view carries `content-visibility: hidden`, which implies
     // `contain: paint` - and that makes it the containing block for fixed
@@ -80,37 +95,41 @@
     // right of that box, next to the send button. Measuring the containing
     // block's own origin first keeps the maths correct either way: on a plain
     // viewport origin it is 0,0, inside a contained ancestor it is not.
-    const column = document.querySelector('#view-chat .chat-input-area')
-      || document.querySelector('.chat-input-area');
-    const bounds = column ? column.getBoundingClientRect() : null;
-    const borderTop = bounds && bounds.width ? bounds.top : viewportHeight;
-    const targetBottom = Math.min(borderTop - GAP, viewportHeight - EDGE);
+    const availableWidth = desktop ? rightEdge - leftEdge
+      : Math.min(viewportWidth - EDGE * 2, inset ? bounds.width : viewportWidth);
+    menu.style.maxWidth = `${Math.max(120, availableWidth / scale)}px`;
+    const targetBottom = Math.min(anchored && anchor ? anchor.top - GAP * scale : borderTop - GAP, viewportHeight - EDGE);
 
     // Cap the height before measuring so a tall panel cannot grow past the top.
-    const room = targetBottom - EDGE;
+    const room = (targetBottom - EDGE) / scale;
     const limit = Number(capPx) > 0 ? Math.min(room, Number(capPx)) : room;
     menu.style.maxHeight = `${Math.max(96, Math.round(limit))}px`;
 
+    // A ResizeObserver can run during the entrance animation. Measure the
+    // untransformed border box without interrupting the animation timeline.
+    menu.classList.add('is-measuring');
     const probe = menu.getBoundingClientRect();
+    menu.classList.remove('is-measuring');
     const originX = probe.left;
     const originY = probe.top;
     const width = Math.min(probe.width, viewportWidth - EDGE * 2);
     const height = probe.height;
 
-    // Centred on the conversation column, not the window: the sidebar owns the
-    // left edge, so window-centring reads as "pushed right".
-    const centerX = bounds && bounds.width ? bounds.left + bounds.width / 2 : viewportWidth / 2;
-    const targetLeft = Math.max(EDGE, Math.min(centerX - width / 2, viewportWidth - EDGE - width));
-    // Bottom edge sits on the composer's top border and crosses it by OVERLAP.
+    // A wrapped control can change sides as the window or sidebar is resized.
+    const alignRight = anchored && anchor && (picker || (anchor.left + anchor.right) / 2 > centerX);
+    const desiredLeft = !anchor ? centerX - width / 2 : alignRight ? anchor.right - width : anchor.left;
+    const targetLeft = Math.max(EDGE, Math.min(Math.max(leftEdge, desiredLeft), rightEdge - width));
     const targetTop = Math.max(EDGE, targetBottom - height);
 
-    menu.style.left = `${Math.round(targetLeft - originX)}px`;
-    menu.style.top = `${Math.round(targetTop - originY)}px`;
+    menu.style.transformOrigin = desktop && anchor
+      ? `${((anchor.left + anchor.right) / 2 - targetLeft) / scale}px bottom` : '';
+    menu.style.left = `${Math.round((targetLeft - originX) / scale)}px`;
+    menu.style.top = `${Math.round((targetTop - originY) / scale)}px`;
     menu.style.bottom = 'auto';
   }
 
   /**
-   * Show `id` centred over the composer, closing whatever else was open.
+   * Place `id` over the composer, closing whatever else was open.
    * `capPx` optionally limits how tall the panel may grow.
    * Call right after the owning module made the panel visible.
    */
@@ -118,14 +137,25 @@
     const menu = menuOf(id);
     if (!menu) return;
     closeOthers(id);
-    openPanel = { menu, triggerId: triggerId || '', capPx: Number(capPx) || 0 };
-    place(menu, triggerId, openPanel.capPx);
+    const trigger = menuOf(triggerId);
+    const column = trigger?.closest('.chat-input-area') || document.querySelector('.chat-input-area');
+    openPanel = { menu, trigger, column, capPx: Number(capPx) || 0 };
+    place(openPanel);
+    // Custom fields, fetched results, and sibling chip widths can all move the
+    // target without a window resize. Observe only while this panel is shown.
+    observer?.disconnect();
+    if (observer) {
+      const bar = trigger?.closest('.model-bar');
+      for (const element of [menu, trigger, column, ...(bar?.children || [])]) {
+        if (element) observer.observe(element);
+      }
+    }
   }
 
   function reposition() {
     if (!openPanel) return;
-    if (!visible(openPanel.menu)) { openPanel = null; return; }
-    place(openPanel.menu, openPanel.triggerId, openPanel.capPx);
+    if (!visible(openPanel.menu)) return stopTracking();
+    place(openPanel);
   }
 
   window.addEventListener('resize', reposition);
@@ -134,7 +164,7 @@
   // Any click that hides a panel leaves nothing to track. Runs after the
   // click's own handlers so it observes the final state.
   document.addEventListener('click', () => {
-    queueMicrotask(() => { if (openPanel && !visible(openPanel.menu)) openPanel = null; });
+    queueMicrotask(() => { if (openPanel && !visible(openPanel.menu)) stopTracking(); });
   }, true);
 
   globalThis.IexaComposerMenu = { open, closeOthers, reposition, isOpen: (id) => visible(menuOf(id)) };
