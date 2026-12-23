@@ -12,14 +12,21 @@ function trackWindowState(win) {
 
 function mainWindowChromeOptions(platform = process.platform, release = require('node:os').release()) {
   if (platform !== 'win32') return {};
-  const legacyWindows = (Number(release.split('.')[2]) || 0) < 22000;
-  // On Win10 remove the invisible native sizing frame too: its geometry and
-  // classic non-client painting conflict with a shaped, modern client surface.
-  return { frame: false, roundedCorners: true, ...(legacyWindows ? { thickFrame: false } : {}) };
+  const build = Number(release.split('.')[2]) || 0;
+  // Win10 needs a custom region without the native sizing frame. Keep that
+  // frame on Win11: DWM owns the corners, shadow and (22H2+) system backdrop.
+  return {
+    frame: false,
+    roundedCorners: true,
+    ...(build < 22000 ? { thickFrame: false } : {}),
+    ...(build >= 22621 ? { backgroundMaterial: 'acrylic' } : {}),
+  };
 }
 function mainWindowState(win, platform = process.platform) {
   if (platform !== 'win32' || !win || win.isDestroyed()) return null;
-  return { custom: true, maximized: win.isMaximized(), fullscreen: isWindowFullscreen(win) };
+  const { backgroundMaterial } = mainWindowChromeOptions(platform);
+  return { custom: true, maximized: win.isMaximized(), fullscreen: isWindowFullscreen(win),
+    ...(backgroundMaterial ? { backgroundMaterial } : {}) };
 }
 function runWindowCommand(win, sender, command, platform = process.platform) {
   if (!mainWindowState(win, platform) || sender !== win.webContents) throw new Error('Window control sender rejected');

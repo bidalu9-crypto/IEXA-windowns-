@@ -4,7 +4,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { root: ROOT, electronVersion, runtimeDir, assertInside } = require('./scripts/electron-config.cjs');
 const { ensureNative, probe } = require('./scripts/rebuild-native.cjs');
-const { copyProductionDependencies } = require('./scripts/package-production.cjs');
+const { copyProductionDependencies, excludedFromApp } = require('./scripts/package-production.cjs');
 const { fileHashes } = require('./download_electron.js');
 const RELEASE = path.join(ROOT, 'release');
 async function renameRelease(source, destination) {
@@ -47,10 +47,13 @@ async function main() {
       name: pkg.name, version: pkg.version, main: pkg.main, dependencies: pkg.dependencies,
     }, null, 2) + '\n');
     fs.copyFileSync(path.join(ROOT, 'package-lock.json'), path.join(app, 'package-lock.json'));
-    for (const relative of ['electron-entry.js', 'preload.js', 'dist', 'src/renderer', 'resources', 'desktop-agent/publish']) {
+    for (const relative of ['electron-entry.js', 'preload.js', 'agent.md', 'dist', 'src/renderer', 'resources', 'desktop-agent/publish']) {
       const source = path.join(ROOT, relative);
       if (!fs.existsSync(source)) throw Error(`Missing required distribution input: ${relative}`);
-      fs.cpSync(source, path.join(app, relative), { recursive: true });
+      fs.cpSync(source, path.join(app, relative), {
+        recursive: true,
+        filter: file => !excludedFromApp(path.relative(ROOT, file)),
+      });
     }
     const packages = copyProductionDependencies(ROOT, app);
     if (!probe(app, path.join(staging, 'IEXA.exe'))) throw Error('Packaged Electron native smoke failed');

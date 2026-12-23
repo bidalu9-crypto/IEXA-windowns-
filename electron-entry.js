@@ -3,7 +3,7 @@
 // Native desktop window using the local agent server
 // =============================================================================
 
-const { app, BrowserWindow, WebContentsView, shell, dialog, Tray, Menu, nativeImage, nativeTheme, ipcMain, screen, session, crashReporter, desktopCapturer } = require('electron');
+const { app, BrowserWindow, shell, dialog, Tray, Menu, nativeImage, nativeTheme, ipcMain, screen, session, crashReporter, desktopCapturer } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const { UpdateService } = require('./dist/main/update/UpdateService');
 const path = require('path');
@@ -66,7 +66,6 @@ let resizeMainWindow = null;
 let desktopLiveWindow = null;
 let petWindow = null;
 let server = null;
-let ideHost = null;
 let tray = null;
 let updateService = null;
 let isQuitting = false;
@@ -539,6 +538,17 @@ function installPetHost() {
 // Each window is its own agent instance. Give it a unique workspace so
 // sessions / memory / settings never collide across concurrent windows.
 //
+// A source checkout is never a workspace. IEXA shell / terminal children get
+// IEXA_WORKSPACE=<their cwd> injected, so starting the app from an agent shell
+// opened in the repo root would otherwise drop every .iexa-* state dir into the
+// checkout. Recognise the checkout by its package.json name and fall back.
+function looksLikeCheckoutRoot(dir) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    return pkg && pkg.name === 'iexa-win';
+  } catch { return false; }
+}
+
 // Where does this build keep sessions, settings and uploads?
 //
 // Order matters: a packaged build must never write beside its own executable —
@@ -565,8 +575,14 @@ function resolveWorkspaceDir() {
 }
 
 function ensureInstanceWorkspace() {
+  if (process.env.IEXA_WORKSPACE && looksLikeCheckoutRoot(process.env.IEXA_WORKSPACE)) {
+    console.warn('[IEXA] IEXA_WORKSPACE points at the source checkout; using the real workspace instead');
+    delete process.env.IEXA_WORKSPACE;
+  }
   if (process.env.IEXA_WORKSPACE) return; // caller explicitly set it
-  process.env.IEXA_WORKSPACE = resolveWorkspaceDir();
+  const resolved = resolveWorkspaceDir();
+  // The %APPDATA% pointer can also aim at a checkout; never take it as-is.
+  process.env.IEXA_WORKSPACE = looksLikeCheckoutRoot(resolved) ? path.join(__dirname, 'workspace') : resolved;
   fs.mkdirSync(process.env.IEXA_WORKSPACE, { recursive: true });
   console.log('[IEXA] Workspace:', process.env.IEXA_WORKSPACE);
   console.log('[IEXA] Hit Ctrl+C / close window to stop this instance.');
@@ -783,9 +799,14 @@ function createWindow() {
   console.log('[IEXA] Creating window...');
 
   const savedWindow = loadWindowState();
+  const chrome = mainWindowChromeOptions();
+  // backgroundMaterial is a renderer capability marker; the actual DWM Acrylic
+  // backdrop is applied by window-material.cjs so it can stay live during Snap.
+  const backgroundMaterial = chrome.backgroundMaterial;
+  delete chrome.backgroundMaterial;
 
   mainWindow = new BrowserWindow({
-    ...mainWindowChromeOptions(),
+    ...chrome,
     width: savedWindow.width,
     height: savedWindow.height,
     ...(savedWindow.x !== undefined ? { x: savedWindow.x } : {}),
@@ -794,7 +815,9 @@ function createWindow() {
     minHeight: 600,
     title: 'IEXA-WIN',
     icon: path.join(__dirname, 'resources', 'icon.png'),
-    backgroundColor: appearanceBackgroundColor(),
+    // The full HWND is transparent so DWM can draw live Acrylic behind the
+    // client; the renderer paints the chat canvas and artwork as solid layers.
+    backgroundColor: backgroundMaterial === 'acrylic' ? '#00000000' : appearanceBackgroundColor(),
     show: false,
     webPreferences: {
       nodeIntegration: false,
@@ -805,6 +828,9 @@ function createWindow() {
   });
 
   trackWindowState(mainWindow);
+  if (!HEADLESS && backgroundMaterial === 'acrylic') {
+    require('./resources/window-material.cjs').installWindowMaterial(mainWindow, nativeTheme);
+  }
   // Never shape a native caption: Windows 10 can fall back to classic chrome.
   installWindowCorners(mainWindow, { frameless: process.platform === 'win32', getFullScreen: () => isWindowFullscreen(mainWindow), getScaleFactor: () => screen.getDisplayMatching(mainWindow.getBounds()).scaleFactor });
 
@@ -845,14 +871,9 @@ function createWindow() {
   // Closing the desktop window is an actual application shutdown. The
   // backend is owned by this Electron process, so hiding here would leave
   // the server running after the user believed the app was closed.
-  mainWindow.on('close', (event) => {
+  mainWindow.on('close', () => {
     if (windowStateSaveTimer) { clearTimeout(windowStateSaveTimer); windowStateSaveTimer = null; }
     saveWindowState();
-    if (ideHost && !ideHost.canQuit()) {
-      event.preventDefault();
-      void ideHost.requestQuit();
-      return;
-    }
     if (!isQuitting) {
       isQuitting = true;
       console.log('[IEXA] Window closed, shutting down backend');
@@ -1017,7 +1038,57 @@ async function runUpdateAction() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Updater cache hygiene
+//
+// electron-builder's installer copies its own EXE next to the updater cache on
+// every install (installer.nsh → copyFile "$EXEPATH"
+// "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"), and electron-updater keeps the
+// downloaded setup in pending\ after applying it. Nothing reads either copy
+// back, so each upgrade leaves another ~155 MB file under
+// %LOCALAPPDATA%\iexa-win-updater. build/installer.nsh removes the store copy
+// during installation; this clears what earlier builds already left behind and
+// the pending copy that stays after an in-app update.
+// ---------------------------------------------------------------------------
+function versionAtMost(candidate, installed) {
+  const parse = (value) => String(value).split(/[.-]/).map((part) => parseInt(part, 10) || 0);
+  const a = parse(candidate);
+  const b = parse(installed);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] || 0;
+    const y = b[i] || 0;
+    if (x !== y) return x < y;
+  }
+  return true;
+}
+
+function pruneUpdaterCache() {
+  if (!app.isPackaged) return;
+  const localAppData = process.env.LOCALAPPDATA || '';
+  if (!localAppData) return;
+  const cacheRoot = path.join(localAppData, 'iexa-win-updater');
+  const installed = app.getVersion();
+  const sweep = (directory, shouldRemove) => {
+    let entries;
+    try { entries = fs.readdirSync(directory, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (!entry.isFile() || path.extname(entry.name).toLowerCase() !== '.exe') continue;
+      if (!shouldRemove(entry.name)) continue;
+      // A setup still in use stays locked; it is retried on the next start.
+      try { fs.rmSync(path.join(directory, entry.name), { force: true }); } catch { /* locked */ }
+    }
+  };
+  // Installer store copies at the cache root: one per version ever installed.
+  sweep(cacheRoot, () => true);
+  // Downloaded updates: keep anything newer than the running build.
+  sweep(path.join(cacheRoot, 'pending'), (name) => {
+    const version = (name.match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/) || [''])[0];
+    return version !== '' && versionAtMost(version, installed);
+  });
+}
+
 function createUpdateService() {
+  pruneUpdaterCache();
   try {
     updateService = new UpdateService({
       adapter: autoUpdater,
@@ -1158,13 +1229,6 @@ app.whenReady().then(async () => {
       console.log('[IEXA] Preferred port ' + PREFERRED_PORT + ' busy; allocated port:', PORT);
     }
 
-    ideHost = require('./resources/ide-host.cjs').installIDEHost({
-      ipcMain, dialog, WebContentsView, session, app,
-      getWindow: () => mainWindow,
-      workspaceFile,
-      getProjectRoot: () => require('./dist/main/server').getProjectRoot(),
-      appOrigin: () => `http://${LOOPBACK_HOST}:${PORT}`,
-    });
     await startBackendServer();
     await waitForServer();
     installDisplayMediaHandler();
@@ -1177,8 +1241,7 @@ app.whenReady().then(async () => {
     console.error('[IEXA] Startup failed:', err.message);
     showError('IEXA - 启动失败',
       'IEXA 启动失败。\n\n' + err.message +
-      '\n\n请先运行：\n  npm run build' +
-      '\n\n然后重新执行：\n  start-electron.bat');
+      '\n\n请重新构建并启动：\n  electron-build-start.bat');
     app.quit();
   }
 });
@@ -1195,12 +1258,7 @@ app.on('activate', () => {
   }
 });
 
-app.on('before-quit', (event) => {
-  if (ideHost && !ideHost.canQuit()) {
-    event.preventDefault();
-    void ideHost.requestQuit();
-    return;
-  }
+app.on('before-quit', () => {
   console.log('[IEXA] Shutting down...');
   // Release owned native helpers before async HTTP shutdown (open sockets may delay close).
   try { require('./dist/main/tools/desktop/DesktopHelperLifetime').closeDesktopHelpers(); }
